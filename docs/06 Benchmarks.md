@@ -31,6 +31,66 @@ En las ejecuciones anteriores se observaron valores medios de `QPC - PTS` negati
 
 Esta prueba corta acredita el funcionamiento y limpieza básica del prototipo auditado. Quedan **sin medir** captura a `1920×1080 ≥60 FPS` con contenido dinámico, aplicaciones externas vía `--pick`, monitores completos, impacto en videojuegos, HDR, asignaciones internas del controlador, fugas durante ≥30 minutos y otros equipos.
 
+## Fase 01 · Validación de Alberto y análisis del registro
+
+Alberto confirma 10 pruebas funcionales superadas, incluido juego sin tirones apreciables y 30 min estables. El archivo local ignorado `soak-30min.log` contiene 391 líneas, cabecera y 390 lecturas. Una única secuencia de tiempos de 0,04 a 390,72 s (6 min 30,72 s desde arranque). No contiene 1800 s de evidencia. Se excluyó solo la fila inicial de 0×0 para los rangos de memoria y handles.
+
+- Última lectura a 1920×1080, 22 518 frames, 57,63 FPS medios, CPU acumulada 0,09 %, memoria privada 51,07 MiB, WS 48,95 MiB, 416 handles. Durante 389 lecturas con imagen, privada 50,84–51,08 MiB, WS 48,43–48,95 MiB y 416–431 handles.
+- Cero descartes propios, cambios, errores de formato, resets y retrocesos. Dos avisos espurios. Aviso → lectura media 0,014 ms y máxima 25,792 ms. dPTS medio 17,34 ms y máximo 155,57 ms. No se puede concluir que no hubiera pérdidas internas o que los FPS del juego se mantuvieran.
+- Sin mediciones de VRAM prolongada, deltas de FPS del juego, 1 % lows, TDR real o de las operaciones internas del driver. El registro corresponde al motor de captura, sin encoder.
+
+## Fase 02 · RTX 3060 · 29/12/2026
+
+### Verificación de formato, sin sincronización con tiempo de pared
+
+`clipapp.exe --encode-fixture PRESET 15 2 3` en release. Cada archivo se reabrió con Media Foundation y se decodificó entero a NV12 DXGI. En los cuatro se verificaron tamaño, H.264, SPS/PPS, PTS de origen cero estrictamente crecientes, DTS explícito igual al PTS y EOS. Error máximo de PTS respecto a la entrada de 0 ticks. Sin descartes ni necesidad de inferir DTS.
+
+| Preset | Frames | Duración | FPS del MP4 | Claves (índices) |
+|---|---:|---:|---:|---|
+| 720p30 | 90 | 3,000 s | 30 | 0, 60 |
+| 720p60 | 180 | 3,000 s | 60 | 0, 120 |
+| 1080p30 | 90 | 3,000 s | 30 | 0, 60 |
+| 1080p60 | 180 | 3,000 s | 60 | 0, 120 |
+
+Con `--encode-test 720p30 5 1 3` se verificó además el cambio a 5 Mbps solicitados, 90/90, claves 0, 30 y 60, duración 3 s. Los Mbps son el objetivo configurado y negociado. El contenido sintético se comprime de manera variable.
+
+### Tiempo real · patrón GPU 1080p60, 15 Mbps, GOP 2 s
+
+`.\scripts\measure-gpu.ps1 -Preset 1080p60`, PID 12836, muestras del 29/12/2026 de 13:50:49 a 13:50:53. Ventana de generación de 7,000 s, 420 entradas, 420 salidas, cero descartes, 59,98 FPS de pared incluido drenaje y MP4 de 7,000 s a 60/1. Claves 0, 120, 240 y 360. 1 851 172 bytes H.264. Archivo local `clips/diagnostic-1080p60-1798548647470131400.mp4`.
+
+| Medida | Resultado |
+|---|---|
+| CPU del proceso de generación y codificación sobre 12 hilos | 0,19 % acumulada |
+| Memoria privada / WS / handles antes de drenar | 137,04 MiB / 68,74 MiB / 586 |
+| Video Encode por PID, cinco muestras (%) | 7,2368 · 7,1244 · 7,2372 · 7,2214 · 7,2491 |
+| 3D por PID, cinco muestras (%) | 0,8073 · 0,7967 · 0,8109 · 0,8077 · 0,8066 |
+| Memoria GPU dedicada / compartida por PID | 63,14 / 11,20 MiB en las cinco |
+| Admisión previa a copia → salida H.264 media / máx. | 3,764 / 7,101 ms |
+| Retorno de ProcessInput → salida media / máx. | 3,391 / 4,492 ms |
+
+No hay WGC en este patrón. El muestreo de proceso excluye inicio del MFT, drenaje y verificador separado. No se midió el máximo de memoria del conjunto de procesos. La serie de Video Encode positiva respalda el uso real de hardware. No se midió el uso global simultáneo de esta pasada.
+
+### Variación con la carga
+
+`nvidia-smi dmon -s pucet -c 4` sin ClipApp mostró SM 99, 99, 99 y 94 %, encoder 0 %. El enlace consultado fue PCIe Gen 3 ×1 con máximo ×16. Es una observación, no un diagnóstico de la causa. No se cerraron aplicaciones ni se cambiaron prioridades o ajustes del sistema.
+
+Repetición `--encode-test PRESET 15 2 5` en serie. La GPU global marcó 99 % antes y después del lote. No se muestreó de forma continua en cada fila. Todos los MP4 duraron 5 s, tres claves y error máximo PTS cero. Los descartes corresponden a frames obsoletos sustituidos por otros más recientes, sin agotar cola ni allocator. Datos de la compilación final.
+
+| Preset | Entrada → salida | Descartes | FPS del MP4 | CPU | Privada / WS MiB | Latencia total media / máx. ms |
+|---|---:|---:|---:|---:|---:|---:|
+| 720p30 | 150 → 149 | 1 | 29,80 | 0,10 % | 106,14 / 68,70 | 13,483 / 71,578 |
+| 720p60 | 300 → 159 | 141 | 31,80 | 0,21 % | 107,69 / 69,32 | 37,284 / 69,788 |
+| 1080p30 | 150 → 117 | 33 | 23,40 | 0,31 % | 134,87 / 68,97 | 57,525 / 76,911 |
+| 1080p60 | 300 → 117 | 183 | 23,40 | 0,26 % | 137,17 / 68,34 | 52,705 / 86,600 |
+
+En desarrollo se observaron 211/420 y 120,541 ms de latencia media con cola FIFO, luego 218/420 y 39,703 ms tras sustituir pendientes obsoletos. La carga no estuvo controlada entre pasadas. No se atribuye toda la diferencia a ese cambio. No se certifican 60 FPS sostenidos bajo carga.
+
+### WGC + H.264 · compilación final
+
+- `--self-test` sin encoder, PASS. `--encode-window`, PASS con 626×353 → 786×443 y salida fija 1920×1080. Inicial 120 entradas válidas, 5 obsoletos, 115 decodificados en 4,3888 s. Un descarte de transición WGC adicional. Reanudada 67 entradas, 1 obsoleto y 66 decodificados en 2,6055 s. Error PTS máximo 0,0161 / 0,0162 ms. Privada en última muestra 106,05 / 107,08 MiB. En una versión anterior con verificación en el mismo proceso se observaron hasta 221,54 MiB al reanudar. Las dos sesiones breves no demuestran ausencia de fugas.
+- `--encode-external` con una aplicación WinForms de prueba en proceso distinto, cierre detectado y PASS. 770×464 → 1280×720, 107 entradas, 7 descartes de cadencia, 100 decodificados en 4,4388 s, 22,529 FPS, error PTS máx. 0,0333 ms. CPU acumulada 1,07 %, privada 95,73 MiB y WS 76,25 MiB en última lectura de ClipApp. Archivo `clips/diagnostic-720p30-1798548749539112900.mp4`.
+- Ni la prueba de ventana ni la de patrón cuantifican el impacto de codificar un juego real. No se evaluó visualmente la fidelidad de color o movimiento en un reproductor independiente.
+
 ## Objetivos para pruebas posteriores
 
 Los objetivos son provisionalmente <3% CPU y <3% pérdida de FPS durante captura hardware, y memoria de proceso <150 MiB en preset 1080p60/30 s; no son resultados ni promesas. La memoria depende directamente del bitrate y la duración.

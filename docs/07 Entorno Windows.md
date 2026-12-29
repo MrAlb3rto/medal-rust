@@ -26,4 +26,4 @@ Para instalar componentes ausentes usar `rustup component add rustfmt clippy`. L
 
 ## Git privado
 
-`git remote -v` no mostró entradas. Antes de sincronizar, Alberto debe verificar titular, URL, visibilidad privada y contenido del remoto. No incluir credenciales en URLs. Revisar `git status`, `git diff --cached --check` y los archivos preparados. El trabajo de esta sesión quedó local.
+Al inicio de fase 02 se observó `origin` en GitHub para `MrAlb3rto/medal-rust`. La referencia local origin/main coincidía con 32d2a55. La visibilidad remota no se consultó. Sin push durante esta fase.

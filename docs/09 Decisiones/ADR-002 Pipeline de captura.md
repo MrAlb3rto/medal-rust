@@ -1,6 +1,6 @@
 # ADR-002 — Pipeline de vídeo
 
-Estado al 29/12/2026 · WGC y D3D11 aceptados para el prototipo SDR. Validación de uso real pendiente. La propuesta de codificación sigue fuera de fase.
+Estado al 29/12/2026 · WGC y D3D11 aceptados para SDR. Validación manual de Alberto en [[10 Fases/Fase 01 - Captura]]. Continuación en [[09 Decisiones/ADR-004 Encoder H264]].
 
 ## Decisión e impacto
 - Windows 11 x64/MSVC, dispositivo hardware del adaptador por defecto, BGRA8 y dos superficies WGC. Se prioriza memoria acotada y un consumidor sin UI. Sin lectura de píxeles desde CPU. No hay evidencia suficiente para afirmar zero-copy.
@@ -12,7 +12,7 @@ Estado al 29/12/2026 · WGC y D3D11 aceptados para el prototipo SDR. Validación
 - Validación por frame: `ID3D11Texture2D::GetDesc` en pila verifica `DXGI_FORMAT_B8G8R8A8_UNORM` y dimensiones `>= ContentSize` sin stalling GPU ni lectura de píxeles.
 - Preparación para Fase 02: la frontera `(&texture, content, pts)` queda documentada en `capture.rs`. Antes de compartir `ID3D11DeviceContext` con conversión GPU/encoder hardware será obligatorio activar `ID3D11Multithread::SetMultithreadProtected(true)`.
 - Wakeup de UI/hilo WGC: `WakeOwner` (`Mutex<Option<isize>>` + `WakeGuard` en `Drop`) y `WakeSlot` eliminan los retardos de hasta 1 s en `Closed` y `pick()` sin exponer `HWND` tras su destrucción.
-- DXGI Desktop Duplication solo se reconsiderará para monitor ante una limitación medida. Media Foundation sigue sin implementar.
+- DXGI Desktop Duplication solo se reconsiderará para monitor ante una limitación medida. La fase 02 conserva WGC e incorpora Media Foundation en modos explícitos.
 
 ## Referencias
 [Captura y vida de frames](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) · [Selector con HWND](https://learn.microsoft.com/en-us/windows/apps/develop/ui/display-ui-objects) · [Recreate](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.direct3d11captureframepool.recreate) · [Ejemplo Win32 y CreateFreeThreaded](https://github.com/robmikh/Win32CaptureSample) · [[05 Arquitectura]]

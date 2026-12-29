@@ -1,11 +1,16 @@
 # Requires the release build and the Windows GPU performance counters.
-# Only ClipApp's own synthetic WGC source is used.
+# Only ClipApp's own synthetic sources are used.
+param(
+    [ValidateSet('capture','720p30','720p60','1080p30','1080p60')]
+    [string]$Preset = 'capture'
+)
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $PSScriptRoot '..\target\release\clipapp.exe'
 if (-not (Test-Path -LiteralPath $exe)) {
     throw 'Build first with cargo build --release --locked'
 }
-$start = [System.Diagnostics.ProcessStartInfo]::new($exe, '--self-test')
+$options = if ($Preset -eq 'capture') { '--self-test' } else { "--encode-test $Preset 15 2 7" }
+$start = [System.Diagnostics.ProcessStartInfo]::new($exe, $options)
 $start.UseShellExecute = $false
 $start.RedirectStandardOutput = $true
 $start.StandardOutputEncoding = [System.Text.Encoding]::UTF8
@@ -21,11 +26,13 @@ try {
     Start-Sleep -Milliseconds 750
     # GPU instances can disappear when the D3D11 session pauses. Preserve
     # successful counters, report each rejected sample and fail if coverage is lost.
-    $samples = Get-Counter -Counter $paths -SampleInterval 1 -MaxSamples 3 `
+    $count = if ($Preset -eq 'capture') { 3 } else { 5 }
+    $samples = Get-Counter -Counter $paths -SampleInterval 1 -MaxSamples $count `
         -ErrorAction SilentlyContinue -ErrorVariable counterErrors
     foreach ($problem in $counterErrors) { Write-Warning $problem.ToString() }
     $engines = 0
     $memory = 0
+    $encode = 0
     foreach ($set in $samples) {
         $time = $set.Timestamp.ToString('HH:mm:ss.fff')
         foreach ($sample in $set.CounterSamples) {
@@ -38,6 +45,8 @@ try {
             }
             if ($sample.Path -like '*utilization percentage') {
                 $engines++
+                if ($sample.InstanceName -like '*engtype_videoencode*' -and $value -gt 0) { $encode++ }
+                if ($Preset -ne 'capture' -and $sample.InstanceName -notmatch 'engtype_(3d|videoencode|videoprocessing)' -and $value -eq 0) { continue }
                 '{0} {1} {2:N4}%' -f $time, $sample.InstanceName, $sample.CookedValue
             } else {
                 $memory++
@@ -46,6 +55,7 @@ try {
         }
     }
     if (-not $engines -or -not $memory) { throw 'Missing valid GPU engine or memory counters' }
+    if ($Preset -ne 'capture' -and -not $encode) { Write-Warning 'No positive Video Encode sample attributed to this PID.' }
 } finally {
     if (-not $process.WaitForExit(20000)) { throw 'Timeout waiting for ClipApp' }
     $output.GetAwaiter().GetResult()

@@ -21,7 +21,9 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[09 Decisiones/ADR-003 Interfaz y notificaciones]]
 - [[10 Fases/Fase 00 - Entorno]]
 - [[10 Fases/Fase 01 - Captura]]
+- [[09 Decisiones/ADR-004 Encoder H264]]
+- [[10 Fases/Fase 02 - Codificacion]]
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-Validar el selector de ventana y monitor, juego y estabilidad según [[10 Fases/Fase 01 - Captura]]. Mediciones de la ventana sintética en [[06 Benchmarks]]. Queda pendiente la sincronización privada de [[10 Fases/Fase 00 - Entorno]].
+Auditar [[10 Fases/Fase 02 - Codificacion]] y repetir las mediciones de [[06 Benchmarks]] con GPU libre y con un juego controlado.

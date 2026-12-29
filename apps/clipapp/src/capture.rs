@@ -1,13 +1,15 @@
-//! WGC runs on a dedicated MTA. Only notifications and counters cross threads.
+//! WGC runs on a dedicated MTA. The optional encoder receives owned GPU copies.
 //!
 //! Phase 02 integration boundary:
 //!   Inside `inspect()`, `texture: ID3D11Texture2D` (BGRA8, verified via `GetDesc`)
 //!   is live together with `content_size: SizeInt32`, `pts_100ns: i64`, and the owning
-//!   `ID3D11Device`. A future hardware encoder / `ID3D11VideoProcessor` stage should
-//!   receive that texture before `frame.Close()`, enable
-//!   `ID3D11Multithread::SetMultithreadProtected(true)` when sharing the immediate
-//!   context, and keep any GPU work off the WGC `FrameArrived` callback.
-use crate::{Apartment, desktop::WakeOwner};
+//!   `ID3D11Device`. The encoder protects the shared context
+//!   and copies before Frame.Close. The WGC callback still only signals.
+use crate::{
+    Apartment,
+    desktop::WakeOwner,
+    encoder::{Config, Pipeline},
+};
 use std::{
     sync::{
         Arc, Mutex,
@@ -214,7 +216,7 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(source: &Source) -> Result<Self> {
+    pub fn start(source: &Source, config: Option<Config>) -> Result<Self> {
         if source.closed() {
             return Err(Error::new(E_FAIL, "Fuente cerrada"));
         }
@@ -241,7 +243,7 @@ impl Capture {
             .spawn(move || {
                 let _wake_guard = wake_guard;
                 let _apartment = Apartment::new(RO_INIT_MULTITHREADED)?;
-                run(item, &shared, tx, rx)
+                run(item, &shared, tx, rx, config)
             })
             .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         Ok(Self {
@@ -285,7 +287,7 @@ impl Drop for Capture {
     }
 }
 
-fn device() -> Result<(ID3D11Device, IDirect3DDevice)> {
+pub(crate) fn device() -> Result<(ID3D11Device, IDirect3DDevice)> {
     let mut device = None;
     // SAFETY: default hardware adapter, no software module, valid output slot.
     // Leave D3D11 multithreading enabled for WGC. No immediate context needed.
@@ -369,6 +371,7 @@ fn run(
     state: &Shared,
     tx: SyncSender<()>,
     rx: mpsc::Receiver<()>,
+    config: Option<Config>,
 ) -> Result<()> {
     let mut frequency = 0;
     // SAFETY: valid mutable output, QPC frequency is constant on Windows 11.
@@ -378,16 +381,20 @@ fn run(
     }
     let mut stats = Stats::default();
     loop {
-        let session_result = run_session(&item, state, frequency, &tx, &rx, &mut stats);
+        let session_result = run_session(&item, state, frequency, &tx, &rx, &mut stats, config);
         // Always deliver the exact latest counters after each session attempt.
         *state.stats.lock().expect("stats lock") = stats;
         match session_result {
             Ok(()) => return Ok(()),
-            Err(e) if state.stopping() => {
+            Err(e) if state.stopping() && config.is_none() => {
                 eprintln!("Cierre concurrente WGC ignorado: {e}");
                 return Ok(());
             }
-            Err(e) if is_device_lost(e.code()) && stats.device_resets < MAX_DEVICE_RESETS => {
+            Err(e)
+                if !state.stopping()
+                    && is_device_lost(e.code())
+                    && stats.device_resets < MAX_DEVICE_RESETS =>
+            {
                 stats.device_resets += 1;
                 eprintln!(
                     "Dispositivo gráfico perdido ({e}). Reintento {}/{MAX_DEVICE_RESETS}...",
@@ -413,6 +420,7 @@ fn run_session(
     tx: &SyncSender<()>,
     rx: &mpsc::Receiver<()>,
     stats: &mut Stats,
+    config: Option<Config>,
 ) -> Result<()> {
     let Some(initial_size) = wait_for_valid_size(item, state, rx)? else {
         return Ok(());
@@ -420,6 +428,7 @@ fn run_session(
     stats.size = initial_size;
     stats.frames_at_size = 0;
     let (native, device) = device()?;
+    let mut encoder = config.map(|c| Pipeline::start(&native, c)).transpose()?;
     let pool = Pool::CreateFreeThreaded(&device, FORMAT, BUFFERS, stats.size)?;
     let session = pool.CreateCaptureSession(item)?;
     state.publish(*stats);
@@ -441,6 +450,9 @@ fn run_session(
         }
         session.StartCapture()?;
         while !state.stopping() {
+            if let Some(pipe) = encoder.as_mut() {
+                pipe.check().map_err(|e| check_device_reason(&native, e))?;
+            }
             match rx.recv_timeout(HEALTH_POLL) {
                 Ok(()) => (),
                 Err(RecvTimeoutError::Timeout) => {
@@ -472,7 +484,7 @@ fn run_session(
                         qpc_ticks(acquired_counter - wake_counter, frequency).max(0) as u64;
                     stats.record_wake_ticks(elapsed_ticks);
                 }
-                let result = inspect(&frame, acquired_counter, frequency, stats);
+                let result = inspect(&frame, acquired_counter, frequency, stats, encoder.as_mut());
                 let close = frame.Close();
                 drop(frame);
                 let resize = result.map_err(|e| check_device_reason(&native, e))?;
@@ -510,6 +522,9 @@ fn run_session(
         cleanup(pool.RemoveFrameArrived(token));
     }
     cleanup(pool.Close());
+    if let Some(pipe) = encoder {
+        cleanup(pipe.finish().map_err(|e| check_device_reason(&native, e)));
+    }
     cleanup(device.Close());
     outcome
 }
@@ -544,6 +559,7 @@ fn inspect(
     acquired_counter: i64,
     frequency: i64,
     stats: &mut Stats,
+    encoder: Option<&mut Pipeline>,
 ) -> Result<Option<SizeInt32>> {
     let content = frame.ContentSize()?;
     match classify(stats.size, content) {
@@ -573,8 +589,9 @@ fn inspect(
     let size_ok = desc.Width >= content.Width as u32 && desc.Height >= content.Height as u32;
     if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !size_ok {
         stats.format_mismatches += 1;
+    } else if let Some(pipe) = encoder {
+        pipe.push(&texture, (content.Width as u32, content.Height as u32), pts)?;
     }
-    // Phase 02 handoff point: pass (&texture, content, pts) before dropping here.
     drop(texture);
     drop(access);
     drop(surface);

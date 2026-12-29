@@ -9,4 +9,4 @@ Estado al 29/12/2026 · Parte local verificada. Falta sincronización privada pa
 - [x] Revisar exclusiones de compilación, clips, temporales, secretos y estado personal del vault.
 - [ ] Vincular y verificar GitHub privado y sincronizar con autorización de Alberto.
 
-Sin remoto configurado. La petición de Alberto autoriza trabajar localmente en la fase 01 durante esta sesión. El hito local se identifica mediante `git log -1 --oneline --grep="feat: add Windows 11 WGC"`. Ver [[03 Registro]].
+Hito inicial ae18adc. Al iniciar fase 02 ya existe origin y origin/main local apunta a 32d2a55. No se verificó la privacidad del servidor ni se publicó desde esta sesión. Ver [[03 Registro]].

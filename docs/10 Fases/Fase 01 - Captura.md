@@ -1,6 +1,6 @@
 # Fase 01 — Prototipo de captura WGC
 
-Estado al 29/12/2026 · Código auditado, corregido y verificado automáticamente. **No cerrar ni pasar a Fase 02** hasta completar las pruebas manuales pendientes.
+Estado al 29/12/2026 · Aceptada funcionalmente por Alberto tras la auditoría de Antigravity en `32d2a55`. Alberto autoriza la fase 02.
 
 - [x] API y decisiones en [[09 Decisiones/ADR-002 Pipeline de captura]].
 - [x] Implementar selector del sistema para ventana o monitor (con cancelación `S_OK`/`E_ABORT`/`ERROR_CANCELLED` y wakeup inmediato) y ayuda sin captura.
@@ -10,15 +10,31 @@ Estado al 29/12/2026 · Código auditado, corregido y verificado automáticament
 - [x] Dos superficies y un aviso ZST pendiente como máximo (`spur=0`, `handles=421` constantes en 4 pasadas). Métricas locales antes/después en [[06 Benchmarks]].
 - [x] Recuperación acotada ante pérdida de dispositivo implementada y espera no bloqueante si la fuente arranca minimizada (`0×0`).
 - [x] Pruebas unitarias (10/10), `cargo fmt`, `cargo check`, `cargo clippy -- -D warnings`, `cargo build --release` y `measure-gpu.ps1` (corregido para PS 5.1). Ver [[03 Registro]].
-- [ ] Probar `--pick` (cancelación, aplicación externa, monitores `DISPLAY1`/`DISPLAY2`) y minimizar/restaurar/redimensionar/cerrar ventana externa.
-- [ ] Captura a `1920×1080` con contenido dinámico `≥60 FPS` y videojuego compatible (ventana y sin bordes).
-- [ ] Confirmar estabilidad durante `≥30 minutos`, liberación repetida (20× pausa/reanudar) y, si ocurre, recuperación real ante pérdida de dispositivo.
+
+## Validación manual de Alberto · 10 de 10
+
+| Prueba | Resultado comunicado por el usuario |
+|---|---|
+| Selector de Windows | Superada |
+| Cancelación del selector | Superada |
+| Captura de navegador | Superada |
+| Minimizar y restaurar | Superada |
+| Redimensionamiento | Superada |
+| Pausar y reanudar | Superada |
+| Cierre de la fuente | Superada |
+| Captura de videojuego real | Superada |
+| Ausencia de tirones apreciables | Superada, observación subjetiva |
+| Estabilidad durante 30 minutos | Superada según Alberto |
+
+El registro `soak-30min.log` solo cubre 390,72 s. Ver [[06 Benchmarks]]. No acredita por sí solo la media hora, estabilidad de VRAM ni impacto en FPS del juego.
+
+Quedan pendientes la recuperación ante pérdida física de GPU, 20 ciclos medidos, ambos monitores, DPI, 1080p60 sostenido, frametime, 1 % lows, VRAM prolongada y comparación controlada con/sin captura.
 
 ## Cómo repetir la autoprueba
 
 Desde la raíz, en una sesión interactiva de Windows 11, ejecutar `cargo build --release --locked` y `.\target\release\clipapp.exe --self-test`. Mantener abiertas las ventanas de diagnóstico. Se genera una fuente propia que cambia texto cada 33 ms. Debe haber al menos dos frames válidos por tamaño, cambio de tamaño detectado, nueva sesión con frames tras pausa y evento Closed tras destruir la fuente. Esperar `PASS` y código 0. El control de tiempo es de 16 s en el bucle de mensajes. No es un watchdog para un controlador que bloquee una llamada nativa.
 
-## Matriz manual pendiente
+## Protocolo para repetir y ampliar la validación
 
 1. Ejecutar `.\target\release\clipapp.exe --pick` y cancelar. Debe salir sin sesión ni vídeo. Repetir y elegir una ventana de prueba sin información privada. Confirmar borde del sistema, estado en bandeja, tamaños, PTS y frames al mover contenido.
 2. Redimensionar rápidamente, minimizar, restaurar, cambiar DPI y mover entre pantallas. Comprobar que se retoman los frames con el nuevo tamaño. Una fuente estática o minimizada puede dejar de entregar frames. Cerrar la fuente, comprobar salida limpia y repetir cerrándola durante la pausa.

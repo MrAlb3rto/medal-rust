@@ -25,6 +25,55 @@ const SOURCE_CLOSED: u32 = WM_APP + 3;
 const TICK: usize = 1;
 const ANIMATE: usize = 2;
 
+/// Diagnostic only. No arbitrary HWND, title or executable can be supplied.
+pub fn external_fixture() -> Result<(std::process::Child, GraphicsCaptureItem)> {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+    let exe = std::env::var_os("SystemRoot").ok_or_else(|| crate::fail("Falta SystemRoot"))?;
+    let mut child = Command::new(
+        std::path::PathBuf::from(exe).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    )
+    .args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        include_str!("../../../scripts/window-fixture.ps1"),
+    ])
+    .stdout(Stdio::piped())
+    .spawn()
+    .map_err(|e| crate::fail(&e.to_string()))?;
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .map_err(|e| crate::fail(&e.to_string()))?;
+    let handle = line
+        .trim()
+        .parse::<isize>()
+        .map_err(|_| crate::fail("WinForms no entregó su ventana"))?;
+    let hwnd = HWND(handle as _);
+    let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+    let mut pid = 0;
+    // SAFETY: check the top-level window's owner against our live child before
+    // constructing a capture item. No process enumeration or external input.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != child.id()
+            || child
+                .try_wait()
+                .map_err(|e| crate::fail(&e.to_string()))?
+                .is_some()
+        {
+            return Err(crate::fail("La ventana no pertenece a la prueba"));
+        }
+        Ok((child, interop.CreateForWindow(hwnd)?))
+    }
+}
+
 /// Thread-safe handle slot used to wake the owner's STA message loop immediately
 /// from WinRT callbacks (`PickSingleItemAsync` completion, `GraphicsCaptureItem::Closed`).
 /// The slot is cleared on `Drop` before the owner window can be destroyed.
