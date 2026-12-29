@@ -86,8 +86,10 @@ pub fn list() -> Result<()> {
 
 mod gpu;
 mod mp4;
+mod replay;
 mod transform;
 pub(crate) use mp4::check_output;
+pub use replay::{ExportSummary, ReplayExporter, ReplayHandle};
 
 use crate::Apartment;
 use std::sync::{Arc, Mutex};
@@ -145,6 +147,9 @@ impl Config {
     }
     fn period(self) -> i64 {
         TICKS / i64::from(self.fps)
+    }
+    pub fn fps(self) -> u32 {
+        self.fps
     }
 }
 
@@ -228,6 +233,7 @@ trait Backend {
         free_tx: SyncSender<Nv12Slot>,
         progress: Arc<Mutex<Progress>>,
         ready: SyncSender<()>,
+        replay: Option<replay::ReplayHandle>,
     ) -> Result<()>;
 }
 
@@ -249,7 +255,11 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    pub fn start(device: &ID3D11Device, config: Config) -> Result<Self> {
+    pub fn start(
+        device: &ID3D11Device,
+        config: Config,
+        replay: Option<ReplayHandle>,
+    ) -> Result<Self> {
         let context = gpu::protect(device)?;
         // Bounded queue: at most QUEUE_DEPTH pre-converted NV12 frames,
         // one outstanding MF event and one end marker.
@@ -265,7 +275,7 @@ impl Pipeline {
             .spawn(move || {
                 let _apt = Apartment::new(RO_INIT_MULTITHREADED)?;
                 let mut backend = transform::Hardware::open(dev, config, notify)?;
-                backend.run(rx, free_tx, snapshot, ready)
+                backend.run(rx, free_tx, snapshot, ready, replay)
             })
             .map_err(|e| fail(&e.to_string()))?;
         if started.recv().is_err() {
@@ -444,7 +454,7 @@ pub fn synthetic(config: Config, fixture: bool) -> Result<()> {
         }
     );
     let (device, _wrapper) = crate::capture::device()?;
-    let mut pipe = Pipeline::start(&device, config)?;
+    let mut pipe = Pipeline::start(&device, config, None)?;
     let pattern = gpu::Pattern::new(&device, (config.width, config.height))?;
     let start = Instant::now();
     let report = crate::metrics::Report::begin()?;
@@ -476,6 +486,82 @@ pub fn synthetic(config: Config, fixture: bool) -> Result<()> {
     }
     report.resources("Generación y codificación")?;
     pipe.finish()
+}
+
+/// End-to-end replay test: encodes GPU pattern into bounded memory ring buffer,
+/// takes a live snapshot mid-session, exports MP4 asynchronously without
+/// re-encoding, and verifies the saved clip via the child decoder process.
+pub fn replay_synthetic(config: Config, clip_seconds: u32, run_seconds: u32) -> Result<()> {
+    let handle = ReplayHandle::default_budget(clip_seconds, config.fps)?;
+    let exporter = ReplayExporter::start()?;
+    let (device, _wrapper) = crate::capture::device()?;
+    let run_cfg = Config {
+        seconds: run_seconds,
+        ..config
+    };
+    let mut pipe = Pipeline::start(&device, run_cfg, Some(handle.clone()))?;
+    let pattern = gpu::Pattern::new(&device, (run_cfg.width, run_cfg.height))?;
+    let start = Instant::now();
+    let report = crate::metrics::Report::begin()?;
+    let mut saved = false;
+    for index in 0..run_cfg.fps * run_cfg.seconds {
+        let pts = i64::from(index) * TICKS / i64::from(run_cfg.fps);
+        thread::sleep(Duration::from_nanos(pts as u64 * 100).saturating_sub(start.elapsed()));
+        pattern.draw(index);
+        pipe.enqueue(
+            &pattern.texture,
+            (run_cfg.width, run_cfg.height),
+            pts,
+            false,
+        )?;
+        // Trigger a live asynchronous snapshot ~1 s before stopping to verify
+        // zero blocking on the encoding path while frames continue arriving.
+        if !saved
+            && start.elapsed() >= Duration::from_secs(u64::from(run_seconds.saturating_sub(1)))
+            && let Some(snap) = handle.snapshot(clip_seconds)
+        {
+            println!(
+                "Snapshot en vivo: {} frames dur={:.2}s truncado={}",
+                snap.packets.len(),
+                snap.actual_duration_ticks as f64 / TICKS as f64,
+                snap.truncated
+            );
+            exporter.save(snap, clip_seconds)?;
+            saved = true;
+        }
+    }
+    thread::sleep(Duration::from_secs(u64::from(run_seconds)).saturating_sub(start.elapsed()));
+    if !saved {
+        let snap = handle
+            .snapshot(clip_seconds)
+            .ok_or_else(|| fail("Buffer de replay vacío al guardar"))?;
+        println!(
+            "Snapshot final: {} frames dur={:.2}s truncado={}",
+            snap.packets.len(),
+            snap.actual_duration_ticks as f64 / TICKS as f64,
+            snap.truncated
+        );
+        exporter.save(snap, clip_seconds)?;
+    }
+    report.resources("Fin replay:")?;
+    pipe.finish()?;
+    let results = exporter.finish();
+    if results.is_empty() {
+        return Err(fail("No se recibió resultado de exportación"));
+    }
+    for res in results {
+        let summary = res?;
+        println!(
+            "Clip replay guardado: {} ({} frames, {:.3}s, {} bytes, truncado={}, export={:?})",
+            summary.path.display(),
+            summary.frames,
+            summary.duration_secs,
+            summary.bytes,
+            summary.truncated,
+            summary.elapsed
+        );
+    }
+    Ok(())
 }
 
 fn attrs() -> Result<IMFAttributes> {

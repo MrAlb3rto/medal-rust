@@ -9,13 +9,13 @@ use std::{
 use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 use windows::core::{HSTRING, Interface};
 
-fn clips_dir() -> Result<PathBuf> {
+pub(super) fn clips_dir() -> Result<PathBuf> {
     std::env::current_dir()
         .map(|cwd| cwd.join("clips"))
         .map_err(|e| fail(&format!("Resolver directorio de trabajo de ClipApp: {e}")))
 }
 
-fn file_error(op: &str, path: &Path, e: std::io::Error) -> windows::core::Error {
+pub(super) fn file_error(op: &str, path: &Path, e: std::io::Error) -> windows::core::Error {
     let code = e
         .raw_os_error()
         .map_or(windows::Win32::Foundation::E_FAIL, |v| {
@@ -24,13 +24,13 @@ fn file_error(op: &str, path: &Path, e: std::io::Error) -> windows::core::Error 
     windows::core::Error::new(code, format!("{op} '{}': {e}", path.display()))
 }
 
-fn media_error(op: &str, path: &Path, e: windows::core::Error) -> windows::core::Error {
+pub(super) fn media_error(op: &str, path: &Path, e: windows::core::Error) -> windows::core::Error {
     windows::core::Error::new(e.code(), format!("{op} '{}': {e}", path.display()))
 }
 
 // The child inherits this file as stdin. The last handle closes it even on
 // failure. The only data on disk besides the MP4 is one i64 per encoded PTS.
-fn timestamp_file(path: &Path) -> Result<File> {
+pub(super) fn timestamp_file(path: &Path) -> Result<File> {
     File::options()
         .read(true)
         .write(true)
@@ -282,23 +282,23 @@ impl Output {
 
 // Fixed 0.1 ms bins to 1 s. The last bin includes the long tail, so
 // its value is a lower bound. Means and maxima retain full precision.
-struct Histogram {
+pub(super) struct Histogram {
     bins: Box<[u32]>,
     count: u32,
 }
 impl Histogram {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             bins: vec![0; 10_001].into_boxed_slice(),
             count: 0,
         }
     }
-    fn record(&mut self, time: Duration) {
+    pub(super) fn record(&mut self, time: Duration) {
         let bin = (time.as_micros() / 100).min(10_000) as usize;
         self.bins[bin] += 1;
         self.count += 1;
     }
-    fn percentiles_ms(&self) -> (f64, f64) {
+    pub(super) fn percentiles_ms(&self) -> (f64, f64) {
         let quantile = |percent: u32| {
             let rank = self.count * percent / 100;
             let mut total = 0;
@@ -315,7 +315,7 @@ impl Histogram {
 }
 
 // Decode in a separate process to release driver allocations after each run.
-fn check_in_child(path: &Path, cfg: Config, pts: File) -> Result<()> {
+pub(super) fn check_in_child(path: &Path, cfg: Config, pts: File) -> Result<()> {
     let exe = std::env::current_exe().map_err(|e| fail(&format!("Localizar verificador: {e}")))?;
     let status = std::process::Command::new(exe)
         .arg("--check-output")
@@ -351,13 +351,13 @@ fn check_end(reader: &mut impl Read) -> Result<()> {
 
 pub(crate) fn check_output(filename: &std::ffi::OsStr, cfg: Config) -> Result<()> {
     let filename = filename.to_str().ok_or_else(|| fail("Nombre inválido"))?;
-    if !filename.starts_with("diagnostic-")
+    if !(filename.starts_with("diagnostic-") || filename.starts_with("clip-"))
         || !filename.ends_with(".partial.mp4")
         || !filename
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
     {
-        return Err(fail("Solo se verifican diagnósticos locales"));
+        return Err(fail("Solo se verifican diagnósticos o clips locales"));
     }
     let path = clips_dir()?.join(filename);
     let mut timestamps = std::io::stdin().lock();

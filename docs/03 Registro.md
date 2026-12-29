@@ -103,5 +103,24 @@
   - Suite verificada por Antigravity: `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --locked --offline`, `cargo test --workspace --locked --offline` (`21/21`), `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo build --release --locked --offline` (`617 472` bytes).
 - Pendiente para cerrar Fase 02: prueba de estabilidad de codificación ≥30 min y comparativa de FPS/1 % lows con videojuego real (A/B/C según [[10 Fases/Fase 02 - Codificacion]]). Sin push desde Antigravity por no disponer de `gh` CLI/token para re-verificar en vivo la visibilidad privada de `origin` (Codex reportó haberla verificado previamente por API).
 
+## 29/12/2026 — Sesión 8 · Antigravity · main · Fase 03 Búfer circular y exportación MP4 sin recodificar
+
+- Autorización: Alberto indicó que probó 2 min de grabación real sin incidencias y pidió iniciar Fase 03 (los criterios de 30 min y comparativa de FPS quedan pendientes, no marcados como cerrados). Base `cd9db39`.
+- Archivos creados/modificados:
+  - `crates/clip-core/src/replay.rs` (nuevo) y `crates/clip-core/src/lib.rs`: `ReplayBuffer`, `ReplayConfig`, `StreamConfig`, `Packet`, `Snapshot`, `ReplayStats` en Rust puro sin dependencias externas.
+  - `apps/clipapp/src/encoder/replay.rs` (nuevo): `ReplayHandle`, `ReplaySink` (cero E/S de disco durante captura) y `ReplayExporter` asíncrono (`mp4-export`, cola `MAX_PENDING_EXPORTS = 2`, `IMFSinkWriter` con `MF_READWRITE_DISABLE_CONVERTERS = 1`, temporal `FILE_FLAG_DELETE_ON_CLOSE`, verificación en proceso hijo y rename atómico).
+  - `apps/clipapp/src/encoder/{mod,mp4,transform}.rs`, `apps/clipapp/src/{capture,desktop,main}.rs`: integración de `--replay-test` y `--replay-pick` (`S`/`F8` enfocado para guardar, `Espacio` pausa y limpia segmento, `Esc`/`X`/bandeja espera exportaciones y sale). Sin nuevas dependencias Cargo.
+  - Docs actualizados: `00 Inicio`, `01 Estado`, `02 Roadmap`, `03 Registro`, `06 Benchmarks` y nueva ficha `10 Fases/Fase 03 - Replay Buffer.md`.
+- Resultados reales:
+  - `cargo fmt --all -- --check`: OK.
+  - `cargo check --workspace --all-targets --locked --offline`: OK.
+  - `cargo test --workspace --locked --offline`: **27/27 OK** (`7` en `clip-core`, `20` en `clipapp`).
+  - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`: OK (0 avisos).
+  - `cargo build --release --locked --offline`: OK (`742 400` bytes).
+  - `--replay-test 720p30 10 2 5 8`: `EXIT=0`, `evict_gops=1 evict_pkts=53`, snapshot en vivo `178` frames / `6,900 s` (`truncado=false`), decodificado completo con error PTS `0`, `CPU=0,24 %`, privada `101,89 MiB`, `handles=570`, `export=859 ms`.
+  - `--replay-test 1080p60 15 2 4 7`: `EXIT=0`, `evict_gops=1 evict_pkts=57`, snapshot en vivo `158` frames / `5,800 s` (`truncado=false`), decodificado completo con error PTS `0`, `CPU=0,26 %`, privada `119,77 MiB`, `handles=573`, `export=797 ms`.
+  - Regresiones `--self-test` y `--encode-test 720p30 5 1 3`: ambos `EXIT=0`.
+- Pendiente: `--replay-pick` interactivo en juego real, reproducción externa, prueba de 30 min con búfer lleno y Fase 04 (hotkeys globales).
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

@@ -1,5 +1,7 @@
 //! Shared platform-independent application definitions.
 
+pub mod replay;
+
 pub const APP_NAME: &str = "ClipApp";
 pub const DEFAULT_REPLAY_SECONDS: u32 = 30;
 

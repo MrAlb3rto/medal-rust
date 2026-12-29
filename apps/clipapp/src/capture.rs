@@ -8,7 +8,7 @@
 use crate::{
     Apartment,
     desktop::WakeOwner,
-    encoder::{Config, Pipeline},
+    encoder::{Config, Pipeline, ReplayHandle},
 };
 use std::{
     sync::{
@@ -217,7 +217,11 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(source: &Source, config: Option<Config>) -> Result<Self> {
+    pub fn start(
+        source: &Source,
+        config: Option<Config>,
+        replay: Option<ReplayHandle>,
+    ) -> Result<Self> {
         if source.closed() {
             return Err(Error::new(E_FAIL, "Fuente cerrada"));
         }
@@ -244,7 +248,7 @@ impl Capture {
             .spawn(move || {
                 let _wake_guard = wake_guard;
                 let _apartment = Apartment::new(RO_INIT_MULTITHREADED)?;
-                run(item, &shared, tx, rx, config)
+                run(item, &shared, tx, rx, config, replay)
             })
             .map_err(|e| Error::new(E_FAIL, e.to_string()))?;
         Ok(Self {
@@ -373,6 +377,7 @@ fn run(
     tx: SyncSender<()>,
     rx: mpsc::Receiver<()>,
     config: Option<Config>,
+    replay: Option<ReplayHandle>,
 ) -> Result<()> {
     let mut frequency = 0;
     // SAFETY: valid mutable output, QPC frequency is constant on Windows 11.
@@ -382,7 +387,8 @@ fn run(
     }
     let mut stats = Stats::default();
     loop {
-        let session_result = run_session(&item, state, frequency, &tx, &rx, &mut stats, config);
+        let encode = config.map(|c| (c, replay.clone()));
+        let session_result = run_session(&item, state, frequency, &tx, &rx, &mut stats, encode);
         // Always deliver the exact latest counters after each session attempt.
         *state.stats.lock().expect("stats lock") = stats;
         match session_result {
@@ -421,7 +427,7 @@ fn run_session(
     tx: &SyncSender<()>,
     rx: &mpsc::Receiver<()>,
     stats: &mut Stats,
-    config: Option<Config>,
+    encode: Option<(Config, Option<ReplayHandle>)>,
 ) -> Result<()> {
     let Some(initial_size) = wait_for_valid_size(item, state, rx)? else {
         return Ok(());
@@ -429,7 +435,9 @@ fn run_session(
     stats.size = initial_size;
     stats.frames_at_size = 0;
     let (native, device) = device()?;
-    let mut encoder = config.map(|c| Pipeline::start(&native, c)).transpose()?;
+    let mut encoder = encode
+        .map(|(c, replay)| Pipeline::start(&native, c, replay))
+        .transpose()?;
     let pool = Pool::CreateFreeThreaded(&device, FORMAT, BUFFERS, stats.size)?;
     let session = pool.CreateCaptureSession(item)?;
     state.publish(*stats);

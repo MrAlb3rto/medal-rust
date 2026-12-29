@@ -139,6 +139,7 @@ pub enum Event {
     Tick,
     Animate,
     Toggle,
+    Save,
     SourceClosed,
     PickDone,
     Exit,
@@ -161,6 +162,9 @@ pub fn next(owner: &Window) -> Result<Event> {
                 (SOURCE_CLOSED, _, _) => return Ok(Event::SourceClosed),
                 (PICK_DONE, _, _) => return Ok(Event::PickDone),
                 (WM_KEYDOWN, 0x20, flags) if flags & (1 << 30) == 0 => return Ok(Event::Toggle),
+                (WM_KEYDOWN, 0x53 | 0x77, flags) if flags & (1 << 30) == 0 => {
+                    return Ok(Event::Save);
+                }
                 (TRAY, _, WM_LBUTTONUP) => return Ok(Event::Toggle),
                 (WM_KEYDOWN, 0x1b, _) | (TRAY, _, WM_RBUTTONUP) => return Ok(Event::Exit),
                 _ => (),

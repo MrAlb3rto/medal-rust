@@ -179,6 +179,17 @@ Con `$PWD` y `[Environment]::CurrentDirectory` en la raíz, el comando directo y
 
 `--encode-window 720p30 5 2 3600`, release final. `WM_CLOSE` enviado a los 75 s al HWND de diagnóstico comprobado por PID, misma salida que X. Fuente sintética WGC 626×353, 1942 entradas, 180 descartes de cadencia, 0 de cola y 0 obsoletos. Sin resets, errores de formato, retrocesos ni descartes WGC. Se drenó y verificó `clips/diagnostic-720p30-1798551217191866100.mp4`, salida 0. 1762 fotogramas decodificados, 74,4373 s, 23,671 FPS, 37 claves, desviación máxima PTS de 0,0332 ms. Latencia total media 21,662 ms, MFT 20,182 ms. RAM privada a 9,95 / 29,96 / 59,96 / 75 s, 93,35 / 93,46 / 93,60 / 93,68 MiB. CPU acumulada final 0,22 %, WS 76,70 MiB, 640 handles. Verificador independiente 140,11 MiB privados a 1,697 s. Registro local `target/phase2-stop.log`. No hubo interacción con aplicaciones personales.
 
+## Fase 03 · Búfer circular y exportación sin recodificar · 29/12/2026
+
+Pruebas reales en RTX 3060 (`--replay-test`, patrón GPU en tiempo real → MFT H.264 → `ReplayBuffer` 128 MiB → snapshot en vivo → exportador asíncrono sin recodificar → verificación completa por decodificación en proceso hijo):
+
+| Prueba | Entrada / Salida | Buffer final (evicción) | Clip exportado (`truncado=false`) | Error PTS | CPU / Privada / WS / Handles | Tiempo export (+ decode) |
+|---|---|---|---|---:|---|---:|
+| `720p30 10M GOP=2s clip=5s run=8s` | `240` / `211` (`29` cola) | `158` pkts, `3` keys, `3,55 MiB`, `5,97 s` (`evict_gops=1`, `53` pkts) | `178` frames, `6,900 s`, `4 182 122 B` | `0` | `0,24 %` / `101,89` / `69,41 MiB` / `570` | `859 ms` |
+| `1080p60 15M GOP=2s clip=4s run=7s` | `420` / `190` (`230` cola) | `133` pkts, `3` keys, `0,60 MiB`, `4,97 s` (`evict_gops=1`, `57` pkts) | `158` frames, `5,800 s`, `734 838 B` | `0` | `0,26 %` / `119,77` / `67,13 MiB` / `573` | `797 ms` |
+
+*Nota:* en la prueba de 1080p60 continuaban activos los procesos de carga externa (de ahí los descartes de cola). La exportación se completó sin bloquear el hilo de codificación y los clips se publicaron únicamente tras decodificación completa hasta EOS. Pendiente medir `--replay-pick` en juego real y ≥30 min con búfer lleno.
+
 ## Objetivos para pruebas posteriores
 
 Los objetivos son provisionalmente <3% CPU y <3% pérdida de FPS durante captura hardware, y memoria de proceso <150 MiB en preset 1080p60/30 s; no son resultados ni promesas. La memoria depende directamente del bitrate y la duración.

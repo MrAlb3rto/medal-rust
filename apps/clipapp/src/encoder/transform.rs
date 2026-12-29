@@ -262,6 +262,7 @@ impl Backend for Hardware {
         free_tx: SyncSender<Nv12Slot>,
         snapshot: Arc<Mutex<Progress>>,
         ready: SyncSender<()>,
+        replay: Option<replay::ReplayHandle>,
     ) -> Result<()> {
         self.listen()?;
         self.message(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING)?;
@@ -280,7 +281,10 @@ impl Backend for Hardware {
         let mut credits = 0usize;
         let mut ending = false;
         let mut draining = false;
-        let mut output = mp4::Output::new(self.config);
+        let mut sink = match replay {
+            Some(handle) => Sink::Replay(replay::ReplaySink::new(self.config, handle)),
+            None => Sink::Diagnostic(mp4::Output::new(self.config)),
+        };
         let mut stale = 0;
         let mut progress = Instant::now();
         let mut submit_time = Duration::ZERO;
@@ -338,9 +342,9 @@ impl Backend for Hardware {
                                 let (pts, arrival, submitted) = pending
                                     .pop_front()
                                     .ok_or_else(|| fail("MFT produjo una muestra inesperada"))?;
-                                output.packet(&self.transform, sample, pts, arrival, submitted)?;
+                                sink.packet(&self.transform, sample, pts, arrival, submitted)?;
                                 if let Ok(mut stats) = snapshot.try_lock() {
-                                    *stats = output.progress(stale);
+                                    *stats = sink.progress(stale);
                                 }
                                 mux_time += tick.elapsed();
                             }
@@ -380,7 +384,42 @@ impl Backend for Hardware {
         println!(
             "Descartes_obsoletos={stale} process_input={submit_time:?} output={output_time:?} mux={mux_time:?}"
         );
-        output.finish()
+        sink.finish()
+    }
+}
+
+enum Sink {
+    Diagnostic(mp4::Output),
+    Replay(replay::ReplaySink),
+}
+
+impl Sink {
+    fn packet(
+        &mut self,
+        transform: &IMFTransform,
+        sample: IMFSample,
+        expected: i64,
+        arrival: Instant,
+        submitted: Instant,
+    ) -> Result<()> {
+        match self {
+            Self::Diagnostic(out) => out.packet(transform, sample, expected, arrival, submitted),
+            Self::Replay(out) => out.packet(transform, sample, expected, arrival, submitted),
+        }
+    }
+
+    fn progress(&self, stale: u64) -> Progress {
+        match self {
+            Self::Diagnostic(out) => out.progress(stale),
+            Self::Replay(out) => out.progress(stale),
+        }
+    }
+
+    fn finish(self) -> Result<()> {
+        match self {
+            Self::Diagnostic(out) => out.finish(),
+            Self::Replay(out) => out.finish(),
+        }
     }
 }
 

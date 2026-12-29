@@ -75,6 +75,16 @@ fn main() -> Result<()> {
         return encoder::check_output(file, config);
     }
     if let [arg, options @ ..] = args.as_slice()
+        && arg == "--replay-test"
+    {
+        // Args: [preset] [Mbps] [GOP_s] [clip_s] [run_s]
+        let (cfg, clip_s, run_s) = parse_replay_args(options, true)?;
+        let _apartment = Apartment::new(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED)?;
+        platform()?;
+        let _mf = encoder::Runtime::new()?;
+        return encoder::replay_synthetic(cfg, clip_s, run_s);
+    }
+    if let [arg, options @ ..] = args.as_slice()
         && (arg == "--encode-test" || arg == "--encode-fixture")
     {
         let config = encoder::Config::parse(options)?;
@@ -89,13 +99,18 @@ fn main() -> Result<()> {
         let _mf = encoder::Runtime::new()?;
         return encoder::list();
     }
-    let (mode, config) = match args.as_slice() {
+    let (mode, config, replay_secs) = match args.as_slice() {
+        [arg, options @ ..] if arg == "--replay-pick" => {
+            let (cfg, clip_s, _) = parse_replay_args(options, false)?;
+            (Mode::Pick, Some(cfg), Some(clip_s))
+        }
         [arg, options @ ..] if arg == "--encode-pick" => {
-            (Mode::Pick, Some(encoder::Config::parse(options)?))
+            (Mode::Pick, Some(encoder::Config::parse(options)?), None)
         }
         [arg] if arg == "--encode-external" => (
             Mode::External,
             Some(encoder::Config::parse(&["720p30".into()])?),
+            None,
         ),
         [arg, options @ ..] if arg == "--encode-window" => (
             if options.is_empty() {
@@ -104,6 +119,7 @@ fn main() -> Result<()> {
                 Mode::TimedWindow
             },
             Some(encoder::Config::parse(options)?),
+            None,
         ),
         [] => {
             help();
@@ -113,8 +129,8 @@ fn main() -> Result<()> {
             help();
             return Ok(());
         }
-        [arg] if arg == "--pick" => (Mode::Pick, None),
-        [arg] if arg == "--self-test" => (Mode::Probe, None),
+        [arg] if arg == "--pick" => (Mode::Pick, None, None),
+        [arg] if arg == "--self-test" => (Mode::Probe, None, None),
         _ => {
             help();
             return Err(fail("Argumentos no válidos"));
@@ -123,12 +139,58 @@ fn main() -> Result<()> {
     let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
     platform()?;
     let _mf = config.map(|_| encoder::Runtime::new()).transpose()?;
-    diagnose(mode, config)
+    diagnose(mode, config, replay_secs)
+}
+
+fn parse_replay_args(
+    args: &[std::ffi::OsString],
+    with_run_secs: bool,
+) -> Result<(encoder::Config, u32, u32)> {
+    let base_len = args.len().min(3);
+    let mut cfg_args = args[..base_len].to_vec();
+    // Pass maximum duration (3600s per segment) to encoder::Config for live replay.
+    cfg_args.push("3600".into());
+    let cfg = encoder::Config::parse(&cfg_args)?;
+    let parse_u32 = |idx: usize, default: u32, max: u32, label: &str| {
+        args.get(idx)
+            .map_or(Ok(default), |s| {
+                s.to_string_lossy()
+                    .parse::<u32>()
+                    .map_err(|_| fail(&format!("{label} inválido (1-{max})")))
+            })
+            .and_then(|v| {
+                if (1..=max).contains(&v) {
+                    Ok(v)
+                } else {
+                    Err(fail(&format!("{label} fuera de rango (1-{max})")))
+                }
+            })
+    };
+    if (!with_run_secs && args.len() > 4) || (with_run_secs && args.len() > 5) {
+        return Err(fail("Demasiados argumentos para replay"));
+    }
+    let clip_default = if with_run_secs {
+        5
+    } else {
+        clip_core::DEFAULT_REPLAY_SECONDS
+    };
+    let clip_s = parse_u32(
+        3,
+        clip_default,
+        clip_core::replay::MAX_REPLAY_SECONDS,
+        "Duración de clip",
+    )?;
+    let run_s = if with_run_secs {
+        parse_u32(4, clip_s + 3, 3600, "Duración de prueba")?
+    } else {
+        3600
+    };
+    Ok((cfg, clip_s, run_s))
 }
 
 fn help() {
     println!(
-        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. Esc o clic derecho para salir.\nSin audio. Solo los modos --encode-* escriben vídeo.\n  --encoders       Enumerar MFT H.264 hardware\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6. Archivos en clips/.",
+        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. Esc o clic derecho para salir.\nSin audio. Solo los modos --encode-* y --replay-* escriben vídeo.\n  --encoders       Enumerar MFT H.264 hardware\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\n  --replay-test    Búfer circular GPU y exportación MP4 sin recodificar [preset] [Mbps] [GOP_s] [clip_s] [run_s]\n  --replay-pick    Captura en búfer circular en RAM (128 MiB). S o F8 (enfocado) guarda los últimos clip_s\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6 (replay: clip 30 s). Archivos en clips/.",
         clip_core::APP_NAME
     );
 }
@@ -194,7 +256,7 @@ enum Mode {
     TimedWindow,
 }
 
-fn diagnose(mode: Mode, config: Option<encoder::Config>) -> Result<()> {
+fn diagnose(mode: Mode, config: Option<encoder::Config>, replay_secs: Option<u32>) -> Result<()> {
     let test = mode == Mode::Probe;
     let owner = Window::owner(config.is_some())?;
     let mut fixture = None;
@@ -221,14 +283,47 @@ fn diagnose(mode: Mode, config: Option<encoder::Config>) -> Result<()> {
         };
         (None, item)
     };
+    let replay_handle = match (config, replay_secs) {
+        (Some(cfg), Some(secs)) => {
+            println!(
+                "Replay activo: últimos {secs} s en RAM (presupuesto 128 MiB). Pulsa S o F8 (enfocado) para guardar un clip sin recodificar."
+            );
+            Some(encoder::ReplayHandle::default_budget(secs, cfg.fps())?)
+        }
+        _ => None,
+    };
+    let exporter = if replay_handle.is_some() {
+        Some(encoder::ReplayExporter::start()?)
+    } else {
+        None
+    };
     let (owner_wake, _wake_guard) = owner.wake_handle();
     let source = capture::Source::new(item, owner_wake)?;
     let mut tray = Tray::new(&owner)?;
     let mut report = Report::begin()?;
-    let mut active = Some(Capture::start(&source, config)?);
+    let mut active = Some(Capture::start(&source, config, replay_handle.clone())?);
     let mut began = Instant::now();
+    let report_exports = |results: Vec<Result<encoder::ExportSummary>>| {
+        for r in results {
+            match r {
+                Ok(s) => println!(
+                    "Clip guardado: {} ({} frames, {:.2}s, {} bytes, truncado={}, export={:?})",
+                    s.path.display(),
+                    s.frames,
+                    s.duration_secs,
+                    s.bytes,
+                    s.truncated,
+                    s.elapsed
+                ),
+                Err(e) => eprintln!("Error exportando clip: {e}"),
+            }
+        }
+    };
     loop {
         let event = desktop::next(&owner)?;
+        if let Some(exp) = &exporter {
+            report_exports(exp.poll_results());
+        }
         if source.closed() || active.as_ref().is_some_and(Capture::finished) {
             if let Some(engine) = active.take() {
                 let stats_fallback = engine.stats();
@@ -251,6 +346,9 @@ fn diagnose(mode: Mode, config: Option<encoder::Config>) -> Result<()> {
                     return Err(fail("Formato o tamaño de textura inesperado"));
                 }
             }
+            if let Some(exp) = exporter {
+                report_exports(exp.finish());
+            }
             if !source.closed() {
                 return Err(fail("Captura detenida inesperadamente"));
             }
@@ -272,7 +370,7 @@ fn diagnose(mode: Mode, config: Option<encoder::Config>) -> Result<()> {
         match event {
             Event::Exit => {
                 if let Some(engine) = active {
-                    if config.is_some() {
+                    if config.is_some() && replay_secs.is_none() {
                         println!(
                             "Fin anticipado. Drenando y verificando el MP4. Espera la confirmación antes de cerrar la consola."
                         );
@@ -280,10 +378,36 @@ fn diagnose(mode: Mode, config: Option<encoder::Config>) -> Result<()> {
                     report.print(engine.stats())?;
                     engine.stop()?;
                 }
+                if let Some(exp) = exporter {
+                    println!("Esperando exportaciones pendientes...");
+                    report_exports(exp.finish());
+                }
                 if test {
                     return Err(fail("Autoprueba interrumpida"));
                 }
                 return Ok(());
+            }
+            Event::Save => {
+                if let (Some(handle), Some(exp), Some(secs)) =
+                    (&replay_handle, &exporter, replay_secs)
+                {
+                    match handle.snapshot(secs) {
+                        Some(snap) => {
+                            let trunc = if snap.truncated {
+                                " (historial parcial)"
+                            } else {
+                                ""
+                            };
+                            if let Err(e) = exp.save(snap, secs) {
+                                eprintln!("No se pudo encolar clip: {e}");
+                            } else {
+                                println!("Guardando clip de los últimos {secs} s{trunc}...");
+                            }
+                        }
+                        None => println!("Búfer de replay aún sin keyframe para guardar."),
+                    }
+                }
+                continue;
             }
             Event::Animate => {
                 if let Some(probe) = &mut probe {
@@ -296,7 +420,20 @@ fn diagnose(mode: Mode, config: Option<encoder::Config>) -> Result<()> {
                 if let Some(stats) = stats {
                     report.print(stats)?;
                 }
+                if let Some(handle) = &replay_handle {
+                    let rs = handle.stats();
+                    println!(
+                        "Replay buf: pkts={} keys={} {:.2}MiB dur={:.2}s evict_gops={} evict_pkts={}",
+                        rs.packets,
+                        rs.keyframes,
+                        rs.bytes as f64 / 1_048_576.0,
+                        rs.duration_ticks as f64 / 10_000_000.0,
+                        rs.evicted_gops,
+                        rs.evicted_packets
+                    );
+                }
                 if !test
+                    && replay_secs.is_none()
                     && config.is_some_and(|cfg| began.elapsed().as_secs() >= u64::from(cfg.seconds))
                     && let Some(engine) = active.take()
                 {
@@ -322,12 +459,15 @@ fn diagnose(mode: Mode, config: Option<encoder::Config>) -> Result<()> {
             if !test {
                 report.print(stats)?;
             }
+            if let Some(handle) = &replay_handle {
+                handle.reset();
+            }
             tray.status(true)?;
             println!("Pausa. Sesión liberada.");
         } else {
             tray.status(false)?;
             report = Report::begin()?;
-            active = Some(Capture::start(&source, config)?);
+            active = Some(Capture::start(&source, config, replay_handle.clone())?);
             began = Instant::now();
             println!("Nueva sesión.");
         }
