@@ -1,6 +1,6 @@
 # Fase 06 — Gestión de sesión
 
-29/12/2026 · Implementación y verificación automática/CLI completadas (`37/37` tests, `--windows`, `--hotkey-test`, `--self-test`). **Pendiente prueba interactiva manual de `--match`, cambio de fuente (`N`) y cierre de ventana durante `--replay-pick`.**
+29/12/2026 · Implementación, verificación automática/CLI (`37/37` tests, `--windows`, `--hotkey-test`, `--self-test`) y **prueba manual validadas por Alberto**.
 
 ## Objetivos y diseño
 
@@ -54,5 +54,5 @@
 
 ## Pendiente antes de cerrar Fase 06
 
-- [ ] Probar manualmente `--match` (único y ambiguo), tecla `N` (cancelar y cambiar) y cierre de fuente durante `--replay-pick`.
+- [x] Probar manualmente `--match` (único y ambiguo), tecla `N` (cancelar y cambiar) y cierre de fuente durante `--replay-pick`. (Validado por Alberto.)
 - [ ] Recuperación física tras TDR real de GPU (solo probada por lógica/unit tests).

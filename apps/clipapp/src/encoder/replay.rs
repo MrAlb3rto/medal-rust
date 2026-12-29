@@ -323,6 +323,7 @@ enum ExportMsg {
         snapshot: Snapshot,
         audio: Option<AudioSnapshot>,
         requested_seconds: u32,
+        output_dir: Option<PathBuf>,
     },
     Stop,
 }
@@ -356,8 +357,10 @@ impl ReplayExporter {
                             snapshot,
                             audio,
                             requested_seconds,
+                            output_dir,
                         } => {
-                            let outcome = write_snapshot(snapshot, audio, requested_seconds);
+                            let outcome =
+                                write_snapshot(snapshot, audio, requested_seconds, output_dir);
                             let _ = res_tx.try_send(outcome);
                         }
                         ExportMsg::Stop => break,
@@ -379,10 +382,22 @@ impl ReplayExporter {
         audio: Option<AudioSnapshot>,
         requested_seconds: u32,
     ) -> Result<()> {
+        self.save_to(snapshot, audio, requested_seconds, None)
+    }
+
+    /// Enqueues a clip export targeting `output_dir` (or default `clips/` if `None`).
+    pub fn save_to(
+        &self,
+        snapshot: Snapshot,
+        audio: Option<AudioSnapshot>,
+        requested_seconds: u32,
+        output_dir: Option<PathBuf>,
+    ) -> Result<()> {
         match self.tx.try_send(ExportMsg::Save {
             snapshot,
             audio,
             requested_seconds,
+            output_dir,
         }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(fail(
@@ -446,12 +461,16 @@ fn write_snapshot(
     snapshot: Snapshot,
     audio: Option<AudioSnapshot>,
     requested_seconds: u32,
+    output_dir: Option<PathBuf>,
 ) -> Result<ExportSummary> {
     let started = Instant::now();
     if snapshot.packets.is_empty() {
         return Err(fail("Snapshot de replay vacío"));
     }
-    let dir = mp4::clips_dir()?;
+    let dir = match output_dir {
+        Some(p) => p,
+        None => mp4::clips_dir()?,
+    };
     std::fs::create_dir_all(&dir)
         .map_err(|e| mp4::file_error("Crear directorio de clips", &dir, e))?;
     let id = std::time::SystemTime::now()

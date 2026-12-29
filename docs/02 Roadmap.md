@@ -8,8 +8,8 @@
 | 03 | Replay buffer y MP4 | Guardar 15/30/60 s o duración personalizada con memoria acotada; exportar sin recodificar vídeo | Validado en uso real por Alberto (`S`/`F8`). Estabilidad 30 min pendiente |
 | 04 | Atajo global | Capturar al pulsar hotkey configurable; no duplicar por mantener tecla; respuesta rápida | Validado en juego real por Alberto (`Ctrl+Alt+F8`). Primer MVP técnico completado |
 | 05 | Audio | Audio de juego/proceso y micrófono opcional (apagado por defecto); sincronía audio/vídeo comprobada | Validado en juego real por Alberto (juego + micrófono). Loopback por proceso pendiente |
-| 06 | Gestión de sesión | Elegir ventana, detección opcional, exigir selección si duda; pausa y recuperación | Implementado (`--windows`, `--match` opt-in, `N` en vivo, `SourceClosed` sin salir, bandeja por estado). Pendiente prueba interactiva |
-| 07 | Bandeja y configuración | Apariencia original; cerrar/ocultar a bandeja, restaurar, guardar config, salir de verdad | Pendiente |
+| 06 | Gestión de sesión | Elegir ventana, detección opcional, exigir selección si duda; pausa y recuperación | Validado por Alberto. Recuperación TDR física pendiente |
+| 07 | Bandeja y configuración | Apariencia original; cerrar/ocultar a bandeja, restaurar, guardar config, salir de verdad | Implementado (Win32 nativa claro/oscuro, TOML atómico, `--ui`/`--tray`, `2,95 MiB` oculta). Pendiente prueba visual |
 | 08 | Confirmación y preview | Aviso no intrusivo + miniatura real + sonido solo tras guardado; error diferenciado | Pendiente |
 | 09 | Biblioteca de clips | Lista local, abrir archivo/carpeta y borrar con confirmación; editor queda opcional | Pendiente |
 | 10 | Rendimiento y compatibilidad | Benchmarks por preset y GPU; prueba larga, memoria estable, fallbacks medidos | Pendiente |

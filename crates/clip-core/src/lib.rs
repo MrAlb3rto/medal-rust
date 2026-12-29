@@ -1,6 +1,7 @@
 //! Shared platform-independent application definitions.
 
 pub mod audio;
+pub mod config;
 pub mod hotkey;
 pub mod replay;
 pub mod session;

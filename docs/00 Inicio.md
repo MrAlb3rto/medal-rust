@@ -27,7 +27,8 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[10 Fases/Fase 04 - Atajo Global]]
 - [[10 Fases/Fase 05 - Audio]]
 - [[10 Fases/Fase 06 - Gestion de Sesion]]
+- [[10 Fases/Fase 07 - Bandeja y Configuracion]]
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-Probar `--windows`, `--match` (único y ambiguo), tecla `N` y cierre de fuente en `--replay-pick` según [[10 Fases/Fase 06 - Gestion de Sesion]].
+Probar `--ui` y `--tray` (ocultar a bandeja, restaurar, guardar config, abrir carpeta y salir) según [[10 Fases/Fase 07 - Bandeja y Configuracion]].

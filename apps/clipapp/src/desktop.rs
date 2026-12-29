@@ -22,7 +22,7 @@ use windows::{
 
 const TRAY: u32 = WM_APP + 1;
 const PICK_DONE: u32 = WM_APP + 2;
-const SOURCE_CLOSED: u32 = WM_APP + 3;
+pub(crate) const SOURCE_CLOSED_MSG: u32 = WM_APP + 3;
 const TICK: usize = 1;
 const ANIMATE: usize = 2;
 
@@ -82,14 +82,14 @@ pub fn external_fixture() -> Result<(std::process::Child, GraphicsCaptureItem)> 
 pub struct WakeOwner(std::sync::Arc<std::sync::Mutex<Option<isize>>>);
 
 impl WakeOwner {
-    fn from_hwnd(hwnd: HWND) -> Self {
+    pub(crate) fn from_hwnd(hwnd: HWND) -> Self {
         Self(std::sync::Arc::new(std::sync::Mutex::new(Some(
             hwnd.0 as isize,
         ))))
     }
 
     pub fn notify_closed(&self) {
-        self.post(SOURCE_CLOSED);
+        self.post(SOURCE_CLOSED_MSG);
     }
 
     fn notify_pick_done(&self) {
@@ -169,7 +169,7 @@ pub fn next(owner: &Window) -> Result<Event> {
                 (WM_TIMER, TICK, _) => return Ok(Event::Tick),
                 (WM_TIMER, ANIMATE, _) => return Ok(Event::Animate),
                 (WM_HOTKEY, id, _) => return Ok(Event::Hotkey(id as i32)),
-                (SOURCE_CLOSED, _, _) => return Ok(Event::SourceClosed),
+                (SOURCE_CLOSED_MSG, _, _) => return Ok(Event::SourceClosed),
                 (PICK_DONE, _, _) => return Ok(Event::PickDone),
                 (WM_KEYDOWN, 0x20, flags) if flags & (1 << 30) == 0 => return Ok(Event::Toggle),
                 (WM_KEYDOWN, 0x4e, flags) if flags & (1 << 30) == 0 => {
@@ -386,15 +386,23 @@ pub struct GlobalHotkey {
 
 impl GlobalHotkey {
     pub fn register(owner: &Window, id: i32, spec: clip_core::hotkey::Hotkey) -> Result<Self> {
+        Self::register_hwnd(owner.0, id, spec)
+    }
+
+    pub(crate) fn register_hwnd(
+        hwnd: HWND,
+        id: i32,
+        spec: clip_core::hotkey::Hotkey,
+    ) -> Result<Self> {
         let flags = HOT_KEY_MODIFIERS(spec.modifiers.win32_flags());
-        // SAFETY: `owner.0` is a live top-level HWND created on this STA thread.
+        // SAFETY: `hwnd` is a live top-level HWND created on this STA thread.
         unsafe {
-            RegisterHotKey(Some(owner.0), id, flags, spec.vk).map_err(|e| {
+            RegisterHotKey(Some(hwnd), id, flags, spec.vk).map_err(|e| {
                 if e.code() == HRESULT_HOTKEY_CONFLICT {
                     Error::new(
                         e.code(),
                         format!(
-                            "El atajo '{spec}' ya está registrado por otra aplicación. Elige otro con --hotkey."
+                            "El atajo '{spec}' ya está registrado por otra aplicación. Elige otro."
                         ),
                     )
                 } else {
@@ -402,11 +410,7 @@ impl GlobalHotkey {
                 }
             })?;
         }
-        Ok(Self {
-            hwnd: owner.0,
-            id,
-            spec,
-        })
+        Ok(Self { hwnd, id, spec })
     }
 
     pub fn spec(&self) -> clip_core::hotkey::Hotkey {

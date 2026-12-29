@@ -2,24 +2,23 @@
 
 Actualizado: 29/12/2026
 
-**Fase activa** · [[10 Fases/Fase 06 - Gestion de Sesion]] (máquina de estados, `--windows`, `--match` opt-in con protección ante ambigüedad, cambio de fuente en vivo con `N`, pausa/recuperación y bandeja por estado). Fase 05 (audio del juego + micrófono opt-in) validada por Alberto en juego real.
+**Fase activa** · [[10 Fases/Fase 07 - Bandeja y Configuracion]] (ventana nativa Win32 original con tema claro/oscuro, menú de bandeja completo, ocultar a bandeja al cerrar, config TOML atómica `%APPDATA%\ClipApp\config.toml`, salir de verdad). Fase 06 validada por Alberto.
 
-## Sesión 11 · Antigravity · main · 29/12/2026
+## Sesión 12 · Antigravity · main · 29/12/2026
 
-- [x] Alberto confirmó que Fase 05 funciona en juego real (se escucha el juego y su micrófono).
-- [x] `crates/clip-core/src/session.rs`: `SessionState`, `SessionEvent`, `transition()`, `MAX_DEVICE_RESETS`, `recovery_backoff_ms()`, `WindowCandidate`, `MatchOutcome`, `resolve_candidates()` y `is_capturable_window_filter()`.
-- [x] `apps/clipapp/src/session.rs`: enumeración acotada (256 ventanas, solo nombre base de `.exe`), `--windows` y `resolve_source()` (si hay ambigüedad o 0 coincidencias exige selector manual).
-- [x] `apps/clipapp/src/capture.rs`: política de recuperación unificada con `clip-core` y campo `Stats::recovering`.
-- [x] `apps/clipapp/src/desktop.rs` y `main.rs`: `WindowMode`, tecla `N` (`Event::ChangeSource`), `Tray::set_state(SessionState)`, permanencia en `Fuente cerrada` en `--replay-pick` y `--match <texto>`.
-- [x] Cero dependencias externas y cero features nuevas en `Cargo.toml`.
-- [x] `fmt`, `check`, **`37/37` tests** (`17` en `clip-core`, `20` en `clipapp`), `clippy -- -D warnings`, `release` (`875 008` bytes).
-- [x] `--windows` (`EXIT=0`, 10 ventanas limpias), `--hotkey-test` (`PASS`), `--self-test` (`PASS`).
+- [x] Alberto confirmó que Fase 06 funciona correctamente y `main` está sincronizado en `origin/main` (`b8e111b`).
+- [x] `crates/clip-core/src/config.rs`: `VideoPreset`, `ToastPosition`, `AppConfig`, validación estricta, parser/serializador TOML propio (0 deps).
+- [x] `apps/clipapp/src/config.rs`: persistencia atómica `.toml.tmp` + `sync_all` + `rename`, `open_folder()` (`ShellExecuteW`) y `--config-test`.
+- [x] `apps/clipapp/src/encoder/replay.rs` y `desktop.rs`: `save_to()`, `SOURCE_CLOSED_MSG`, `WakeOwner::from_hwnd()` y `GlobalHotkey::register_hwnd()`.
+- [x] `apps/clipapp/src/ui.rs` y `main.rs`: ventana Win32 original (`510×600`, Segoe UI, claro/oscuro DWM), menú de bandeja completo, swap atómico de atajo (`1 ↔ 2`), `--ui`, `--tray`, `--config-test`.
+- [x] Solo 2 features estándar añadidas a `windows` (`Win32_Graphics_Dwm`, `Win32_System_Registry`). Cero dependencias externas nuevas.
+- [x] `fmt`, `check`, **`41/41` tests** (`21` en `clip-core`, `20` en `clipapp`), `clippy -- -D warnings`, `release` (**`959 488` bytes**).
+- [x] `--config-test` (`PASS`), `--hotkey-test` (`PASS`), smoke `--ui` (abierta: `2,98 MiB` privados; oculta tras `CloseMainWindow()`: `WindowHandle=0`, `HasExited=false`, **`2,95 MiB` privados**, `CPU=0,141 s` sin incremento).
 
 ## Pendiente
 
-- [ ] Probar manualmente `--match` (único y ambiguo), tecla `N` (cancelar y cambiar) y cierre de fuente en `--replay-pick`.
-- [ ] Pendientes de fases previas: loopback por proceso específico, nombres amigables de audio (Fase 07), recuperación física TDR, estabilidad ≥30 min y comparativa FPS/1 % lows.
-- [ ] `git push origin main` cuando Alberto lo indique.
+- [ ] Validación visual/interactiva de `--ui` y `--tray` por Alberto (menú contextual, persistencia, conflicto de atajo, ocultar/restaurar y salir).
+- [ ] Pendientes previos: selector de dispositivo de audio con nombres amigables, loopback por proceso, recuperación física TDR, estabilidad ≥30 min y comparativa FPS/1 % lows.
 
 ## Coordinación
-Alberto, Codex y Antigravity · rama `main`. Sin edición paralela. **No avanzar a Fase 07** hasta confirmación de Alberto.
+Alberto, Codex y Antigravity · rama `main`. Sin edición paralela. **No avanzar a Fase 08** hasta confirmación de Alberto.

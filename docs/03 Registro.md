@@ -181,5 +181,25 @@
   - `--self-test`: `EXIT=0`, **PASS** (`122` frames antes de pausa, `78` tras reanudar, `0` `fmt_err`, `0` `resets`, `449` handles).
 - Pendiente: validación manual de `--match` (único/ambiguo), tecla `N` (cancelar/cambiar) y cierre de fuente en `--replay-pick`, además de recuperación TDR física, estabilidad ≥30 min y comparativa FPS.
 
+## 29/12/2026 — Sesión 12 · Antigravity · main · Fase 07 Bandeja y configuración
+
+- Alberto confirmó que Fase 06 funciona correctamente. `main` sincronizado con `origin/main` en `b8e111b`.
+- Archivos creados/modificados:
+  - `crates/clip-core/src/config.rs` (nuevo) y `crates/clip-core/src/lib.rs`: `VideoPreset`, `ToastPosition`, `AppConfig`, validación, parser/serializador TOML sin dependencias y 4 tests.
+  - `apps/clipapp/src/config.rs` (nuevo): carga/guardado atómico en `%APPDATA%\ClipApp\config.toml`, `open_folder()` (`ShellExecuteW`), `to_encoder_config()` y `--config-test`.
+  - `apps/clipapp/src/encoder/replay.rs`: `ReplayExporter::save_to()` para escribir en la carpeta configurada.
+  - `apps/clipapp/src/desktop.rs`: `SOURCE_CLOSED_MSG`, `WakeOwner::from_hwnd()` y `GlobalHotkey::register_hwnd()`.
+  - `apps/clipapp/src/ui.rs` (nuevo): ventana nativa Win32 original (`510×600`, Segoe UI, claro/oscuro DWM), menú contextual en bandeja, swap atómico de hotkey (`1 ↔ 2`), ocultar al cerrar y salir de verdad.
+  - `apps/clipapp/src/main.rs`: `--ui`, `--tray`, `--config-test`.
+  - `apps/clipapp/Cargo.toml`: añadidas `Win32_Graphics_Dwm` y `Win32_System_Registry` al mismo crate `windows` (0 dependencias externas nuevas).
+  - Docs actualizados: `00 Inicio`, `01 Estado`, `02 Roadmap`, `03 Registro`, `Fase 06` y nueva ficha `10 Fases/Fase 07 - Bandeja y Configuracion.md`.
+- Resultados reales:
+  - `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --locked --offline`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`: OK (0 avisos).
+  - `cargo test --workspace --locked --offline`: **41/41 OK** (`21` en `clip-core`, `20` en `clipapp`).
+  - `cargo build --release --locked --offline`: OK (**`959 488` bytes**).
+  - `--config-test`: `EXIT=0`, **PASS**. `--hotkey-test`: `EXIT=0`, **PASS**.
+  - Smoke `--ui`: abierta en reposo `PrivateMiB=2,98`, `WorkingSetMiB=19,86`, `Handles=304`, `CPU=0,141 s`; tras `CloseMainWindow()`: `HasExited=false`, `WindowHandle=0`, `PrivateMiB=2,95`, `Handles=304`, `CPU=0,141 s`.
+- Pendiente: prueba visual/interactiva de `--ui` y `--tray` por Alberto antes de pasar a Fase 08.
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.
