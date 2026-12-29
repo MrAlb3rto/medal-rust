@@ -91,7 +91,7 @@ mod thumb;
 mod transform;
 pub(crate) use mp4::check_output;
 pub use replay::{ExportSummary, ReplayExporter, ReplayHandle};
-pub use thumb::{Thumbnail, extract_thumbnail};
+pub use thumb::{Thumbnail, extract_thumbnail, extract_thumbnail_sized};
 
 use crate::Apartment;
 use std::sync::{Arc, Mutex};

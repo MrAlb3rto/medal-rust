@@ -1,16 +1,19 @@
-//! Original, lightweight native Win32 settings window and system tray host.
-//! Zero GPU context, zero background rendering loop, zero timers when idle.
+//! Unified, modern native Win32 single-window app with two embedded tabs
+//! (`Ajustes` | `Biblioteca`) and system tray host.
+//! Zero Electron, zero WebView2, zero GPU context, zero timers when idle.
 use crate::{
     audio::{AudioCapture, AudioHandle, AudioOptions},
     capture::{Capture, Source},
     config,
     desktop::{EXPORT_DONE_MSG, GlobalHotkey, SOURCE_CLOSED_MSG, WakeOwner},
-    encoder::{self, ReplayExporter, ReplayHandle},
+    encoder::{self, ReplayExporter, ReplayHandle, Thumbnail},
+    library::{self, LocalClip},
     toast::{ToastMessage, ToastWindow, play_sound},
 };
 use clip_core::{
     config::{AppConfig, ToastPosition, VideoPreset},
     hotkey::Hotkey,
+    library::{format_bytes, format_entry_row, format_library_summary},
     session::{SessionEvent, SessionState, TransitionOutcome, transition},
     toast::{ToastKind, format_clip_meta},
 };
@@ -26,17 +29,25 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{
-            Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
+            Dwm::{
+                DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+                DwmSetWindowAttribute,
+            },
             Gdi::{
-                CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush,
-                DEFAULT_CHARSET, DEFAULT_PITCH, DeleteObject, FF_SWISS, FW_NORMAL, FW_SEMIBOLD,
-                HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS, SetBkColor, SetBkMode, SetTextColor,
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLEARTYPE_QUALITY,
+                CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET,
+                DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+                DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawTextW, Ellipse,
+                EndPaint, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, FillRect, HBRUSH, HDC, HFONT,
+                InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY,
+                ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, StretchDIBits,
                 TRANSPARENT, UpdateWindow,
             },
         },
         System::{
             LibraryLoader::GetModuleHandleW,
             Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+            Threading::CreateMutexW,
         },
         UI::{
             Shell::{
@@ -51,12 +62,27 @@ use windows::{
 
 const TRAY_MSG: u32 = WM_APP + 20;
 const PICK_DONE_MSG: u32 = WM_APP + 21;
+const SHOW_WINDOW_MSG: u32 = WM_APP + 25;
 const STATUS_TIMER: usize = 10;
 const HOTKEY_ID: i32 = 1;
 const HOTKEY_ALT_ID: i32 = 2;
 const HOTKEY_COOLDOWN: Duration = Duration::from_millis(250);
+const DWMWCP_ROUND: i32 = 2;
 
-// Control IDs
+const WIN_W: i32 = 600;
+const WIN_H: i32 = 626;
+const CLIENT_W: i32 = 584;
+
+const PREVIEW_X: i32 = 364;
+const PREVIEW_Y: i32 = 134;
+const PREVIEW_W: i32 = 188;
+const PREVIEW_H: i32 = 106;
+
+// Navigation tab buttons
+const ID_TAB_SETTINGS: u16 = 50;
+const ID_TAB_LIBRARY: u16 = 51;
+
+// Settings tab control IDs
 const ID_COMBO_PRESET: u16 = 101;
 const ID_EDIT_DURATION: u16 = 102;
 const ID_EDIT_BITRATE: u16 = 103;
@@ -65,29 +91,35 @@ const ID_EDIT_HOTKEY: u16 = 105;
 const ID_CHK_SYS_AUDIO: u16 = 106;
 const ID_CHK_MIC: u16 = 107;
 const ID_EDIT_CLIPS_DIR: u16 = 108;
-const ID_BTN_BROWSE_DIR: u16 = 115;
-const ID_BTN_OPEN_DIR: u16 = 109;
-const ID_BTN_LIBRARY: u16 = 114;
-const ID_CHK_SOUND: u16 = 110;
-const ID_CHK_TOAST: u16 = 111;
-const ID_EDIT_TOAST_SEC: u16 = 112;
-const ID_COMBO_TOAST_POS: u16 = 113;
+const ID_BTN_BROWSE_DIR: u16 = 109;
+const ID_BTN_OPEN_DIR: u16 = 110;
+const ID_CHK_SOUND: u16 = 111;
+const ID_CHK_TOAST: u16 = 112;
+const ID_EDIT_TOAST_SEC: u16 = 113;
+const ID_COMBO_TOAST_POS: u16 = 114;
 
 const ID_BTN_PICK: u16 = 201;
 const ID_BTN_TOGGLE: u16 = 202;
 const ID_BTN_SAVE: u16 = 203;
 const ID_BTN_HIDE: u16 = 204;
 
-// Tray menu IDs
-const MENU_SHOW: usize = 301;
-const MENU_PICK: usize = 302;
-const MENU_TOGGLE: usize = 303;
-const MENU_SAVE_CLIP: usize = 304;
-const MENU_OPEN_DIR: usize = 305;
-const MENU_LIBRARY: usize = 307;
-const MENU_EXIT: usize = 306;
+// Library tab control IDs
+const ID_LIB_LIST: u16 = 401;
+const ID_LIB_OPEN: u16 = 402;
+const ID_LIB_FOLDER: u16 = 403;
+const ID_LIB_REFRESH: u16 = 404;
+const ID_LIB_DELETE: u16 = 405;
 
-// Win32 combo/button messages
+// Tray menu IDs
+const MENU_SHOW_SETTINGS: usize = 301;
+const MENU_SHOW_LIBRARY: usize = 302;
+const MENU_PICK: usize = 303;
+const MENU_TOGGLE: usize = 304;
+const MENU_SAVE_CLIP: usize = 305;
+const MENU_OPEN_DIR: usize = 306;
+const MENU_EXIT: usize = 307;
+
+// Built-in Win32 control messages
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_SETCURSEL: u32 = 0x014E;
 const CB_GETCURSEL: u32 = 0x0147;
@@ -95,10 +127,24 @@ const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
 const BST_CHECKED: usize = 1;
 const BST_UNCHECKED: usize = 0;
+const LB_ADDSTRING: u32 = 0x0180;
+const LB_RESETCONTENT: u32 = 0x0184;
+const LB_SETCURSEL: u32 = 0x0186;
+const LB_GETCURSEL: u32 = 0x0188;
+const LBN_SELCHANGE: u16 = 1;
+const LBN_DBLCLK: u16 = 2;
+const ODS_SELECTED: u32 = 0x0001;
+const ODS_DISABLED: u32 = 0x0004;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitialTab {
+    Settings,
+    Library,
+}
 
 #[derive(Debug, Clone, Copy)]
 enum UiEvent {
-    ShowWindow,
+    ShowTab(InitialTab),
     HideWindow,
     PickSource,
     TogglePause,
@@ -106,11 +152,15 @@ enum UiEvent {
     SaveConfig,
     BrowseClipsDir,
     OpenClipsDir,
-    OpenLibrary,
     TrayMenu,
     SourceClosed,
     ExportDone,
     StatusTick,
+    LibSelChange,
+    LibOpenSelected,
+    LibOpenFolder,
+    LibRefresh,
+    LibDeleteSelected,
     ExitApp,
 }
 
@@ -118,16 +168,43 @@ enum UiEvent {
 struct Theme {
     dark: bool,
     bg: COLORREF,
-    panel: COLORREF,
+    header: COLORREF,
+    card: COLORREF,
+    border: COLORREF,
+    input: COLORREF,
+    accent: COLORREF,
+    accent_pressed: COLORREF,
+    danger: COLORREF,
+    danger_pressed: COLORREF,
     text: COLORREF,
     muted: COLORREF,
+    btn_secondary: COLORREF,
+    btn_secondary_pressed: COLORREF,
     bg_brush: HBRUSH,
-    panel_brush: HBRUSH,
+    card_brush: HBRUSH,
+    input_brush: HBRUSH,
+}
+
+#[derive(Clone, Copy)]
+struct PaintSnapshot {
+    tab: InitialTab,
+    state: SessionState,
+    preview_present: bool,
+}
+
+struct PaintData {
+    theme: Theme,
+    snap: PaintSnapshot,
+    font_title: HFONT,
+    font_body: HFONT,
+    font_bold: HFONT,
+    font_small: HFONT,
+    preview: Option<Thumbnail>,
 }
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<UiEvent>> = const { RefCell::new(VecDeque::new()) };
-    static THEME: RefCell<Option<Theme>> = const { RefCell::new(None) };
+    static PAINT: RefCell<Option<PaintData>> = const { RefCell::new(None) };
 }
 
 fn push_event(ev: UiEvent) {
@@ -137,7 +214,7 @@ fn push_event(ev: UiEvent) {
 pub(crate) fn detect_dark_mode() -> bool {
     let mut value: u32 = 1;
     let mut size = size_of::<u32>() as u32;
-    // SAFETY: reads standard Windows personalization DWORD; falls back to light mode on error.
+    // SAFETY: reads standard Windows personalization DWORD; defaults to light on error.
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -158,60 +235,132 @@ fn colorref(r: u8, g: u8, b: u8) -> COLORREF {
 
 fn build_theme() -> Theme {
     let dark = detect_dark_mode();
-    let (bg, panel, text, muted) = if dark {
+    let (
+        bg,
+        header,
+        card,
+        border,
+        input,
+        accent,
+        accent_pressed,
+        danger,
+        danger_pressed,
+        text,
+        muted,
+        btn_secondary,
+        btn_secondary_pressed,
+    ) = if dark {
         (
-            colorref(24, 24, 30),
-            colorref(34, 34, 42),
-            colorref(240, 240, 245),
-            colorref(168, 172, 184),
+            colorref(20, 22, 27),
+            colorref(24, 27, 34),
+            colorref(30, 34, 43),
+            colorref(47, 53, 66),
+            colorref(38, 43, 54),
+            colorref(79, 125, 255),
+            colorref(59, 102, 224),
+            colorref(196, 61, 79),
+            colorref(163, 46, 62),
+            colorref(241, 243, 248),
+            colorref(155, 163, 180),
+            colorref(41, 46, 58),
+            colorref(52, 59, 74),
         )
     } else {
         (
-            colorref(244, 246, 250),
+            colorref(243, 245, 249),
             colorref(255, 255, 255),
-            colorref(24, 26, 32),
-            colorref(96, 102, 115),
+            colorref(255, 255, 255),
+            colorref(218, 223, 233),
+            colorref(246, 248, 252),
+            colorref(37, 99, 235),
+            colorref(29, 78, 216),
+            colorref(220, 38, 38),
+            colorref(185, 28, 28),
+            colorref(24, 27, 34),
+            colorref(98, 108, 128),
+            colorref(236, 240, 247),
+            colorref(222, 228, 239),
         )
     };
-    // SAFETY: GDI solid brushes are freed cleanly on teardown.
-    let (bg_brush, panel_brush) = unsafe { (CreateSolidBrush(bg), CreateSolidBrush(panel)) };
+    // SAFETY: brushes are deleted cleanly in PaintGuard::drop.
+    let (bg_brush, card_brush, input_brush) = unsafe {
+        (
+            CreateSolidBrush(bg),
+            CreateSolidBrush(card),
+            CreateSolidBrush(input),
+        )
+    };
     Theme {
         dark,
         bg,
-        panel,
+        header,
+        card,
+        border,
+        input,
+        accent,
+        accent_pressed,
+        danger,
+        danger_pressed,
         text,
         muted,
+        btn_secondary,
+        btn_secondary_pressed,
         bg_brush,
-        panel_brush,
+        card_brush,
+        input_brush,
     }
 }
 
-struct FontGuard(HFONT);
-impl Drop for FontGuard {
+struct PaintGuard;
+impl Drop for PaintGuard {
     fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            // SAFETY: owns the HFONT created by CreateFontW.
-            let _ = unsafe { DeleteObject(self.0.into()) };
-        }
-    }
-}
-
-struct ThemeGuard;
-impl Drop for ThemeGuard {
-    fn drop(&mut self) {
-        THEME.with(|cell| {
-            if let Some(t) = cell.borrow_mut().take() {
-                // SAFETY: deletes GDI brushes created in build_theme.
+        PAINT.with(|cell| {
+            if let Some(p) = cell.borrow_mut().take() {
+                // SAFETY: releases all GDI resources created by create_ui_window.
                 unsafe {
-                    if !t.bg_brush.is_invalid() {
-                        let _ = DeleteObject(t.bg_brush.into());
+                    for b in [p.theme.bg_brush, p.theme.card_brush, p.theme.input_brush] {
+                        if !b.is_invalid() {
+                            let _ = DeleteObject(b.into());
+                        }
                     }
-                    if !t.panel_brush.is_invalid() {
-                        let _ = DeleteObject(t.panel_brush.into());
+                    for f in [p.font_title, p.font_body, p.font_bold, p.font_small] {
+                        if !f.is_invalid() {
+                            let _ = DeleteObject(f.into());
+                        }
                     }
                 }
             }
         });
+    }
+}
+
+struct SingleInstance(HANDLE);
+impl SingleInstance {
+    fn acquire_or_focus() -> Option<Self> {
+        // SAFETY: creates a named per-session mutex; if already held, wakes the existing window.
+        let handle = unsafe { CreateMutexW(None, false, w!("Local\\ClipAppSingleInstance")).ok()? };
+        let already = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
+        if already {
+            unsafe {
+                if let Ok(existing) = FindWindowW(w!("ClipAppSettingsWindow"), None)
+                    && !existing.0.is_null()
+                {
+                    let _ = PostMessageW(Some(existing), SHOW_WINDOW_MSG, WPARAM(0), LPARAM(0));
+                    let _ = SetForegroundWindow(existing);
+                }
+                let _ = CloseHandle(handle);
+            }
+            return None;
+        }
+        Some(Self(handle))
+    }
+}
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: owns mutex handle returned by CreateMutexW.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
     }
 }
 
@@ -238,13 +387,207 @@ fn create_font(height: i32, bold: bool) -> HFONT {
     }
 }
 
+fn draw_round_card(hdc: HDC, x: i32, y: i32, w: i32, h: i32, fill: COLORREF, border: COLORREF) {
+    // SAFETY: creates transient pen/brush, draws rounded card, restores and deletes them.
+    unsafe {
+        let br = CreateSolidBrush(fill);
+        let pen = CreatePen(PS_SOLID, 1, border);
+        let old_br = SelectObject(hdc, br.into());
+        let old_pen = SelectObject(hdc, pen.into());
+        let _ = RoundRect(hdc, x, y, x + w, y + h, 14, 14);
+        SelectObject(hdc, old_br);
+        SelectObject(hdc, old_pen);
+        let _ = DeleteObject(br.into());
+        let _ = DeleteObject(pen.into());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_label(hdc: HDC, text: &str, x: i32, y: i32, w: i32, h: i32, color: COLORREF, font: HFONT) {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut rc = RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    };
+    // SAFETY: draws UTF-16 label inside `rc`.
+    unsafe {
+        let old_font = SelectObject(hdc, font.into());
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, color);
+        DrawTextW(
+            hdc,
+            &mut wide,
+            &mut rc,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+        SelectObject(hdc, old_font);
+    }
+}
+
+fn status_color(state: SessionState) -> COLORREF {
+    match state {
+        SessionState::Active => colorref(46, 204, 113),
+        SessionState::Paused | SessionState::Recovering { .. } => colorref(245, 166, 35),
+        SessionState::Error => colorref(231, 76, 60),
+        SessionState::NoSource | SessionState::SourceClosed => colorref(128, 136, 152),
+    }
+}
+
+#[repr(C)]
+struct DrawItem {
+    ctl_type: u32,
+    ctl_id: u32,
+    item_id: u32,
+    item_action: u32,
+    item_state: u32,
+    hwnd_item: HWND,
+    hdc: HDC,
+    rc_item: RECT,
+    item_data: usize,
+}
+
+fn paint_owner_button(di: &DrawItem, p: &PaintData) {
+    let id = di.ctl_id as u16;
+    let pressed = (di.item_state & ODS_SELECTED) != 0;
+    let disabled = (di.item_state & ODS_DISABLED) != 0;
+    let t = p.theme;
+
+    let label = Controls::get_text(di.hwnd_item);
+    let (mut fill, border, text_color, is_tab, tab_active) = match id {
+        ID_TAB_SETTINGS => (
+            t.header,
+            t.header,
+            if p.snap.tab == InitialTab::Settings {
+                t.text
+            } else {
+                t.muted
+            },
+            true,
+            p.snap.tab == InitialTab::Settings,
+        ),
+        ID_TAB_LIBRARY => (
+            t.header,
+            t.header,
+            if p.snap.tab == InitialTab::Library {
+                t.text
+            } else {
+                t.muted
+            },
+            true,
+            p.snap.tab == InitialTab::Library,
+        ),
+        ID_BTN_PICK | ID_BTN_SAVE | ID_LIB_OPEN => (
+            if pressed { t.accent_pressed } else { t.accent },
+            if pressed { t.accent_pressed } else { t.accent },
+            colorref(255, 255, 255),
+            false,
+            false,
+        ),
+        ID_LIB_DELETE => (
+            if pressed { t.danger_pressed } else { t.danger },
+            if pressed { t.danger_pressed } else { t.danger },
+            colorref(255, 255, 255),
+            false,
+            false,
+        ),
+        _ => (
+            if pressed {
+                t.btn_secondary_pressed
+            } else {
+                t.btn_secondary
+            },
+            t.border,
+            t.text,
+            false,
+            false,
+        ),
+    };
+    if disabled {
+        fill = t.card;
+    }
+
+    // SAFETY: draws custom flat button inside the HDC provided by WM_DRAWITEM.
+    unsafe {
+        if is_tab {
+            let bg_br = CreateSolidBrush(t.header);
+            FillRect(di.hdc, &di.rc_item, bg_br);
+            let _ = DeleteObject(bg_br.into());
+            if tab_active {
+                let bar = RECT {
+                    left: di.rc_item.left + 8,
+                    top: di.rc_item.bottom - 3,
+                    right: di.rc_item.right - 8,
+                    bottom: di.rc_item.bottom,
+                };
+                let acc_br = CreateSolidBrush(t.accent);
+                FillRect(di.hdc, &bar, acc_br);
+                let _ = DeleteObject(acc_br.into());
+            }
+        } else {
+            let bg_br = CreateSolidBrush(
+                if matches!(
+                    id,
+                    ID_BTN_BROWSE_DIR
+                        | ID_BTN_OPEN_DIR
+                        | ID_LIB_OPEN
+                        | ID_LIB_FOLDER
+                        | ID_LIB_REFRESH
+                        | ID_LIB_DELETE
+                ) {
+                    t.card
+                } else {
+                    t.bg
+                },
+            );
+            FillRect(di.hdc, &di.rc_item, bg_br);
+            let _ = DeleteObject(bg_br.into());
+
+            draw_round_card(
+                di.hdc,
+                di.rc_item.left,
+                di.rc_item.top,
+                di.rc_item.right - di.rc_item.left,
+                di.rc_item.bottom - di.rc_item.top,
+                fill,
+                border,
+            );
+        }
+
+        let font = if (is_tab && tab_active)
+            || matches!(id, ID_BTN_PICK | ID_BTN_SAVE | ID_LIB_OPEN | ID_LIB_DELETE)
+        {
+            p.font_bold
+        } else {
+            p.font_body
+        };
+        let old_font = SelectObject(di.hdc, font.into());
+        SetBkMode(di.hdc, TRANSPARENT);
+        SetTextColor(di.hdc, if disabled { t.muted } else { text_color });
+        let mut wide: Vec<u16> = label.encode_utf16().collect();
+        let mut tr = di.rc_item;
+        DrawTextW(
+            di.hdc,
+            &mut wide,
+            &mut tr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        SelectObject(di.hdc, old_font);
+    }
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // SAFETY: Win32 window procedure operating only on our own STA-owned window and controls.
+    // SAFETY: Win32 window procedure operating only on our single STA-owned window.
     unsafe {
         match msg {
             WM_CLOSE => {
-                // Closing the settings window hides it to the tray; capture keeps running.
+                // Closing (X) hides cleanly to the system tray; capture keeps running.
                 push_event(UiEvent::HideWindow);
+                LRESULT(0)
+            }
+            SHOW_WINDOW_MSG => {
+                push_event(UiEvent::ShowTab(InitialTab::Settings));
                 LRESULT(0)
             }
             WM_HOTKEY if w.0 as i32 == HOTKEY_ID || w.0 as i32 == HOTKEY_ALT_ID => {
@@ -264,9 +607,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 LRESULT(0)
             }
             TRAY_MSG => {
-                let mouse = l.0 as u32;
-                match mouse {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => push_event(UiEvent::ShowWindow),
+                match l.0 as u32 {
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                        push_event(UiEvent::ShowTab(InitialTab::Settings));
+                    }
                     WM_RBUTTONUP | WM_CONTEXTMENU => push_event(UiEvent::TrayMenu),
                     _ => (),
                 }
@@ -275,61 +619,239 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             WM_COMMAND => {
                 let id = (w.0 & 0xFFFF) as u16;
                 let code = ((w.0 >> 16) & 0xFFFF) as u16;
-                if code == BN_CLICKED as u16 {
-                    match id {
+                match (id, code) {
+                    (ID_LIB_LIST, LBN_SELCHANGE) => push_event(UiEvent::LibSelChange),
+                    (ID_LIB_LIST, LBN_DBLCLK) => push_event(UiEvent::LibOpenSelected),
+                    (_, c) if c == BN_CLICKED as u16 => match id {
+                        ID_TAB_SETTINGS => push_event(UiEvent::ShowTab(InitialTab::Settings)),
+                        ID_TAB_LIBRARY => push_event(UiEvent::ShowTab(InitialTab::Library)),
                         ID_BTN_PICK => push_event(UiEvent::PickSource),
                         ID_BTN_TOGGLE => push_event(UiEvent::TogglePause),
                         ID_BTN_SAVE => push_event(UiEvent::SaveConfig),
                         ID_BTN_HIDE => push_event(UiEvent::HideWindow),
                         ID_BTN_BROWSE_DIR => push_event(UiEvent::BrowseClipsDir),
                         ID_BTN_OPEN_DIR => push_event(UiEvent::OpenClipsDir),
-                        ID_BTN_LIBRARY => push_event(UiEvent::OpenLibrary),
+                        ID_LIB_OPEN => push_event(UiEvent::LibOpenSelected),
+                        ID_LIB_FOLDER => push_event(UiEvent::LibOpenFolder),
+                        ID_LIB_REFRESH => push_event(UiEvent::LibRefresh),
+                        ID_LIB_DELETE => push_event(UiEvent::LibDeleteSelected),
                         _ => (),
-                    }
+                    },
+                    _ => (),
                 }
                 LRESULT(0)
             }
+            WM_DRAWITEM => {
+                if l.0 != 0 {
+                    let di = &*(l.0 as *const DrawItem);
+                    PAINT.with(|cell| {
+                        let b = cell.borrow();
+                        if let Some(p) = b.as_ref() {
+                            paint_owner_button(di, p);
+                        }
+                    });
+                }
+                LRESULT(1)
+            }
             WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                 let hdc = HDC(w.0 as *mut c_void);
-                let handled = THEME.with(|cell| {
-                    if let Some(t) = *cell.borrow() {
-                        SetTextColor(hdc, t.text);
-                        SetBkColor(hdc, t.bg);
-                        SetBkMode(hdc, TRANSPARENT);
-                        return Some(LRESULT(t.bg_brush.0 as isize));
-                    }
-                    None
+                let ctl = HWND(l.0 as *mut c_void);
+                let ctl_id = GetDlgCtrlID(ctl) as u16;
+                let handled = PAINT.with(|cell| {
+                    let b = cell.borrow();
+                    let p = b.as_ref()?;
+                    let (fg, bg, br) = if ctl_id == 0 && GetParent(ctl) == Ok(hwnd) {
+                        // Top header labels sit on `header`, feedback on `bg`, rest on `card`.
+                        let mut rc = RECT::default();
+                        let _ = GetWindowRect(ctl, &mut rc);
+                        let mut pt = POINT {
+                            x: rc.left,
+                            y: rc.top,
+                        };
+                        let _ = ScreenToClient(hwnd, &mut pt);
+                        if pt.y < 72 {
+                            (p.theme.muted, p.theme.header, p.theme.bg_brush)
+                        } else if pt.y >= 505 && pt.y <= 534 {
+                            (p.theme.muted, p.theme.bg, p.theme.bg_brush)
+                        } else {
+                            (p.theme.text, p.theme.card, p.theme.card_brush)
+                        }
+                    } else {
+                        (p.theme.text, p.theme.card, p.theme.card_brush)
+                    };
+                    SetTextColor(hdc, fg);
+                    SetBkColor(hdc, bg);
+                    SetBkMode(hdc, TRANSPARENT);
+                    Some(LRESULT(br.0 as isize))
                 });
                 handled.unwrap_or_else(|| DefWindowProcW(hwnd, msg, w, l))
             }
             WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
                 let hdc = HDC(w.0 as *mut c_void);
-                let handled = THEME.with(|cell| {
-                    if let Some(t) = *cell.borrow() {
-                        SetTextColor(hdc, t.text);
-                        SetBkColor(hdc, t.panel);
-                        return Some(LRESULT(t.panel_brush.0 as isize));
-                    }
-                    None
+                let handled = PAINT.with(|cell| {
+                    let b = cell.borrow();
+                    let p = b.as_ref()?;
+                    SetTextColor(hdc, p.theme.text);
+                    SetBkColor(hdc, p.theme.input);
+                    Some(LRESULT(p.theme.input_brush.0 as isize))
                 });
                 handled.unwrap_or_else(|| DefWindowProcW(hwnd, msg, w, l))
             }
-            WM_ERASEBKGND => {
-                let hdc = HDC(w.0 as *mut c_void);
-                let mut rect = RECT::default();
-                let _ = GetClientRect(hwnd, &mut rect);
-                let erased = THEME.with(|cell| {
-                    if let Some(t) = *cell.borrow() {
-                        windows::Win32::Graphics::Gdi::FillRect(hdc, &rect, t.bg_brush);
-                        return true;
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                PAINT.with(|cell| {
+                    let b = cell.borrow();
+                    let Some(p) = b.as_ref() else {
+                        return;
+                    };
+                    let t = p.theme;
+                    // Window backdrop
+                    FillRect(hdc, &rc, t.bg_brush);
+
+                    // Header bar
+                    let hdr = RECT {
+                        left: 0,
+                        top: 0,
+                        right: rc.right,
+                        bottom: 72,
+                    };
+                    let hdr_br = CreateSolidBrush(t.header);
+                    FillRect(hdc, &hdr, hdr_br);
+                    let _ = DeleteObject(hdr_br.into());
+                    let sep = RECT {
+                        left: 0,
+                        top: 71,
+                        right: rc.right,
+                        bottom: 72,
+                    };
+                    let sep_br = CreateSolidBrush(t.border);
+                    FillRect(hdc, &sep, sep_br);
+                    let _ = DeleteObject(sep_br.into());
+
+                    // Header logo wordmark + live status dot
+                    draw_label(hdc, "ClipApp", 22, 12, 180, 30, t.text, p.font_title);
+                    let dot_color = status_color(p.snap.state);
+                    let dot_br = CreateSolidBrush(dot_color);
+                    let dot_pen = CreatePen(PS_SOLID, 1, dot_color);
+                    let old_br = SelectObject(hdc, dot_br.into());
+                    let old_pen = SelectObject(hdc, dot_pen.into());
+                    let _ = Ellipse(hdc, 24, 49, 32, 57);
+                    SelectObject(hdc, old_br);
+                    SelectObject(hdc, old_pen);
+                    let _ = DeleteObject(dot_br.into());
+                    let _ = DeleteObject(dot_pen.into());
+
+                    if p.snap.tab == InitialTab::Settings {
+                        // 4 elevated rounded cards
+                        draw_round_card(hdc, 20, 86, 544, 114, t.card, t.border);
+                        draw_label(
+                            hdc,
+                            "CAPTURA Y CALIDAD",
+                            36,
+                            96,
+                            240,
+                            18,
+                            t.muted,
+                            p.font_small,
+                        );
+
+                        draw_round_card(hdc, 20, 212, 544, 68, t.card, t.border);
+                        draw_label(hdc, "ATAJO GLOBAL", 36, 221, 200, 18, t.muted, p.font_small);
+
+                        draw_round_card(hdc, 20, 292, 544, 80, t.card, t.border);
+                        draw_label(
+                            hdc,
+                            "AUDIO (CONSENTIMIENTO EXPLÍCITO)",
+                            36,
+                            301,
+                            300,
+                            18,
+                            t.muted,
+                            p.font_small,
+                        );
+
+                        draw_round_card(hdc, 20, 384, 544, 118, t.card, t.border);
+                        draw_label(
+                            hdc,
+                            "CARPETA DE CLIPS Y AVISOS",
+                            36,
+                            393,
+                            300,
+                            18,
+                            t.muted,
+                            p.font_small,
+                        );
+                    } else {
+                        // Library tab: left list card + right preview/actions card
+                        draw_round_card(hdc, 20, 86, 320, 480, t.card, t.border);
+                        draw_label(hdc, "CLIPS LOCALES", 36, 96, 140, 18, t.muted, p.font_small);
+
+                        draw_round_card(hdc, 352, 86, 212, 480, t.card, t.border);
+                        draw_label(hdc, "VISTA PREVIA", 368, 96, 140, 18, t.muted, p.font_small);
+
+                        // Preview rectangle
+                        let pr = RECT {
+                            left: PREVIEW_X,
+                            top: PREVIEW_Y,
+                            right: PREVIEW_X + PREVIEW_W,
+                            bottom: PREVIEW_Y + PREVIEW_H,
+                        };
+                        if let Some(thumb) = &p.preview
+                            && thumb.bgra.len()
+                                == (thumb.width as usize) * (thumb.height as usize) * 4
+                        {
+                            let bmi = BITMAPINFO {
+                                bmiHeader: BITMAPINFOHEADER {
+                                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                                    biWidth: thumb.width as i32,
+                                    biHeight: -(thumb.height as i32),
+                                    biPlanes: 1,
+                                    biBitCount: 32,
+                                    biCompression: BI_RGB.0,
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            };
+                            StretchDIBits(
+                                hdc,
+                                PREVIEW_X,
+                                PREVIEW_Y,
+                                PREVIEW_W,
+                                PREVIEW_H,
+                                0,
+                                0,
+                                thumb.width as i32,
+                                thumb.height as i32,
+                                Some(thumb.bgra.as_ptr().cast::<c_void>()),
+                                &bmi,
+                                DIB_RGB_COLORS,
+                                SRCCOPY,
+                            );
+                        } else {
+                            let slot_br = CreateSolidBrush(t.input);
+                            FillRect(hdc, &pr, slot_br);
+                            let _ = DeleteObject(slot_br.into());
+                            let mut label: Vec<u16> = "Sin portada".encode_utf16().collect();
+                            let mut tr = pr;
+                            let old_font = SelectObject(hdc, p.font_body.into());
+                            SetBkMode(hdc, TRANSPARENT);
+                            SetTextColor(hdc, t.muted);
+                            DrawTextW(
+                                hdc,
+                                &mut label,
+                                &mut tr,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            );
+                            SelectObject(hdc, old_font);
+                        }
                     }
-                    false
                 });
-                if erased {
-                    LRESULT(1)
-                } else {
-                    DefWindowProcW(hwnd, msg, w, l)
-                }
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, w, l),
         }
@@ -340,6 +862,10 @@ struct Controls {
     hwnd: HWND,
     lbl_status: HWND,
     lbl_feedback: HWND,
+    tab_settings: HWND,
+    tab_library: HWND,
+    settings_group: Vec<HWND>,
+    library_group: Vec<HWND>,
     combo_preset: HWND,
     edit_duration: HWND,
     edit_bitrate: HWND,
@@ -353,17 +879,21 @@ struct Controls {
     edit_toast_sec: HWND,
     combo_toast_pos: HWND,
     btn_toggle: HWND,
+    lib_summary: HWND,
+    lib_list: HWND,
+    lib_name: HWND,
+    lib_size: HWND,
 }
 
 impl Controls {
     fn set_text(hwnd: HWND, text: &str) {
         let wide = HSTRING::from(text);
-        // SAFETY: `hwnd` is a live child/top-level control owned by this STA.
+        // SAFETY: updates text of a live child control owned by this STA.
         let _ = unsafe { SetWindowTextW(hwnd, &wide) };
     }
 
     fn get_text(hwnd: HWND) -> String {
-        // SAFETY: read bounded text buffer from our own EDIT control.
+        // SAFETY: reads bounded text buffer from our own child control.
         let len = unsafe { GetWindowTextLengthW(hwnd) };
         if len <= 0 {
             return String::new();
@@ -396,6 +926,43 @@ impl Controls {
     fn set_combo_index(hwnd: HWND, idx: usize) {
         // SAFETY: built-in Win32 combobox control message.
         let _ = unsafe { SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(idx)), Some(LPARAM(0))) };
+    }
+
+    fn list_selected(&self) -> Option<usize> {
+        // SAFETY: standard Win32 listbox selection query.
+        let idx = unsafe {
+            SendMessageW(
+                self.lib_list,
+                LB_GETCURSEL,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            )
+            .0
+        };
+        if idx < 0 { None } else { Some(idx as usize) }
+    }
+
+    fn apply_tab(&self, tab: InitialTab) {
+        let show_settings = tab == InitialTab::Settings;
+        let s_cmd = if show_settings { SW_SHOW } else { SW_HIDE };
+        let l_cmd = if show_settings { SW_HIDE } else { SW_SHOW };
+        // SAFETY: toggles child visibility inside the single top-level window.
+        unsafe {
+            for &h in &self.settings_group {
+                let _ = ShowWindow(h, s_cmd);
+            }
+            for &h in &self.library_group {
+                let _ = ShowWindow(h, l_cmd);
+            }
+            let _ = InvalidateRect(Some(self.tab_settings), None, true);
+            let _ = InvalidateRect(Some(self.tab_library), None, true);
+            let _ = InvalidateRect(Some(self.hwnd), None, true);
+        }
+        PAINT.with(|cell| {
+            if let Some(p) = cell.borrow_mut().as_mut() {
+                p.snap.tab = tab;
+            }
+        });
     }
 
     fn load_from(&self, cfg: &AppConfig) {
@@ -485,7 +1052,7 @@ fn make_child(
             None,
         )?
     };
-    // SAFETY: sets font owned for the entire window lifetime.
+    // SAFETY: assigns font owned until PaintGuard drops.
     unsafe {
         let _ = SendMessageW(
             child,
@@ -500,7 +1067,7 @@ fn make_child(
 fn add_combo_items(hwnd: HWND, items: &[&str]) {
     for item in items {
         let wide = HSTRING::from(*item);
-        // SAFETY: built-in Win32 combobox add string message with live NUL-terminated buffer.
+        // SAFETY: built-in Win32 combobox add string with NUL-terminated buffer.
         unsafe {
             let _ = SendMessageW(
                 hwnd,
@@ -512,13 +1079,51 @@ fn add_combo_items(hwnd: HWND, items: &[&str]) {
     }
 }
 
-fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuard, ThemeGuard)> {
+fn center_position(w: i32, h: i32) -> (i32, i32) {
+    let mut rc = RECT::default();
+    // SAFETY: queries primary monitor work area to center the window nicely.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&mut rc as *mut RECT).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if ok.is_ok() && rc.right > rc.left && rc.bottom > rc.top {
+        (
+            rc.left + ((rc.right - rc.left) - w) / 2,
+            rc.top + ((rc.bottom - rc.top) - h) / 2,
+        )
+    } else {
+        (CW_USEDEFAULT, CW_USEDEFAULT)
+    }
+}
+
+fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Controls, PaintGuard)> {
     let theme = build_theme();
-    THEME.with(|cell| *cell.borrow_mut() = Some(theme));
-    let theme_guard = ThemeGuard;
+    let font_title = create_font(-22, true);
+    let font_body = create_font(-13, false);
+    let font_bold = create_font(-13, true);
+    let font_small = create_font(-11, true);
+    PAINT.with(|cell| {
+        *cell.borrow_mut() = Some(PaintData {
+            theme,
+            snap: PaintSnapshot {
+                tab: initial_tab,
+                state: SessionState::NoSource,
+                preview_present: false,
+            },
+            font_title,
+            font_body,
+            font_bold,
+            font_small,
+            preview: None,
+        });
+    });
+    let paint_guard = PaintGuard;
 
     let class_name = w!("ClipAppSettingsWindow");
-    // SAFETY: registers static class name with our STA window proc.
     let hinstance = unsafe { GetModuleHandleW(None)? };
     let wc = WNDCLASSW {
         lpfnWndProc: Some(wnd_proc),
@@ -529,8 +1134,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         ..Default::default()
     };
     unsafe {
-        let atom = RegisterClassW(&wc);
-        if atom == 0 {
+        if RegisterClassW(&wc) == 0 {
             let err = Error::from_thread();
             if err.code() != HRESULT::from_components(1, 7, ERROR_CLASS_ALREADY_EXISTS.0) {
                 return Err(err);
@@ -538,17 +1142,18 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         }
     }
 
+    let (px, py) = center_position(WIN_W, WIN_H);
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
             class_name,
-            w!("ClipApp · Configuración"),
+            w!("ClipApp"),
             style,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            510,
-            632,
+            px,
+            py,
+            WIN_W,
+            WIN_H,
             None,
             None,
             Some(wc.hInstance),
@@ -557,7 +1162,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
     };
     if theme.dark {
         let dark_val: i32 = 1;
-        // SAFETY: optional DWM attribute for native Windows 11 dark title bar.
+        // SAFETY: native Windows 11 dark title bar.
         let _ = unsafe {
             DwmSetWindowAttribute(
                 hwnd,
@@ -567,94 +1172,99 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
             )
         };
     }
+    let corner = DWMWCP_ROUND;
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const i32).cast::<c_void>(),
+            size_of::<i32>() as u32,
+        )
+    };
 
-    let font_title = FontGuard(create_font(-20, true));
-    let font_body = FontGuard(create_font(-13, false));
-    let ft = font_title.0;
-    let fb = font_body.0;
-
-    // Header
-    make_child(
-        hwnd,
-        w!("STATIC"),
-        "ClipApp",
-        WINDOW_STYLE(0),
-        WINDOW_EX_STYLE(0),
-        20,
-        14,
-        180,
-        28,
-        0,
-        ft,
-    )?;
+    // Header status + tabs (always visible)
     let lbl_status = make_child(
         hwnd,
         w!("STATIC"),
         "Sin fuente · Micrófono apagado",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        20,
-        44,
-        450,
+        38,
+        43,
+        320,
         20,
         0,
-        fb,
+        font_body,
     )?;
-
-    // Section: Captura y calidad
-    make_child(
+    let tab_settings = make_child(
         hwnd,
         w!("BUTTON"),
-        "Captura y calidad",
-        WINDOW_STYLE(BS_GROUPBOX as u32),
+        "Ajustes",
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
+        CLIENT_W - 216,
         18,
-        74,
-        458,
-        118,
-        0,
-        fb,
+        94,
+        42,
+        ID_TAB_SETTINGS,
+        font_body,
     )?;
-    make_child(
+    let tab_library = make_child(
+        hwnd,
+        w!("BUTTON"),
+        "Biblioteca",
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
+        WINDOW_EX_STYLE(0),
+        CLIENT_W - 116,
+        18,
+        98,
+        42,
+        ID_TAB_LIBRARY,
+        font_body,
+    )?;
+
+    // ─── Tab 0: Ajustes ───────────────────────────────────────────────────────
+    let mut sg = Vec::new();
+    let l_preset = make_child(
         hwnd,
         w!("STATIC"),
-        "Preset:",
+        "Preset",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        34,
-        102,
+        36,
+        122,
         70,
         20,
         0,
-        fb,
+        font_body,
     )?;
     let combo_preset = make_child(
         hwnd,
         w!("COMBOBOX"),
         "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0),
+        WINDOW_STYLE(CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        112,
-        98,
-        120,
+        122,
+        119,
+        142,
         140,
         ID_COMBO_PRESET,
-        fb,
+        font_body,
     )?;
     add_combo_items(combo_preset, &["720p30", "720p60", "1080p30", "1080p60"]);
 
-    make_child(
+    let l_dur = make_child(
         hwnd,
         w!("STATIC"),
-        "Duración (s):",
+        "Duración (s)",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        258,
-        102,
-        90,
+        304,
+        122,
+        92,
         20,
         0,
-        fb,
+        font_body,
     )?;
     let edit_duration = make_child(
         hwnd,
@@ -662,26 +1272,26 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         "30",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
         WS_EX_CLIENTEDGE,
-        360,
-        98,
-        96,
+        412,
+        119,
+        134,
         24,
         ID_EDIT_DURATION,
-        fb,
+        font_body,
     )?;
 
-    make_child(
+    let l_br = make_child(
         hwnd,
         w!("STATIC"),
-        "Bitrate (Mbps):",
+        "Bitrate (Mbps)",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        34,
-        144,
-        96,
+        36,
+        159,
+        92,
         20,
         0,
-        fb,
+        font_body,
     )?;
     let edit_bitrate = make_child(
         hwnd,
@@ -689,26 +1299,26 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         "15",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
         WS_EX_CLIENTEDGE,
-        138,
-        140,
-        94,
+        134,
+        156,
+        130,
         24,
         ID_EDIT_BITRATE,
-        fb,
+        font_body,
     )?;
 
-    make_child(
+    let l_gop = make_child(
         hwnd,
         w!("STATIC"),
-        "GOP (s):",
+        "GOP (s)",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        258,
-        144,
-        80,
+        304,
+        159,
+        82,
         20,
         0,
-        fb,
+        font_body,
     )?;
     let edit_gop = make_child(
         hwnd,
@@ -716,40 +1326,26 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         "2",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
         WS_EX_CLIENTEDGE,
-        360,
-        140,
-        96,
+        412,
+        156,
+        134,
         24,
         ID_EDIT_GOP,
-        fb,
+        font_body,
     )?;
 
-    // Section: Atajo global
-    make_child(
-        hwnd,
-        w!("BUTTON"),
-        "Atajo global",
-        WINDOW_STYLE(BS_GROUPBOX as u32),
-        WINDOW_EX_STYLE(0),
-        18,
-        202,
-        458,
-        66,
-        0,
-        fb,
-    )?;
-    make_child(
+    let l_hk = make_child(
         hwnd,
         w!("STATIC"),
-        "Combinación:",
+        "Combinación",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        34,
-        230,
-        94,
+        36,
+        246,
+        90,
         20,
         0,
-        fb,
+        font_body,
     )?;
     let edit_hotkey = make_child(
         hwnd,
@@ -757,53 +1353,39 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         "Ctrl+Alt+F8",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
         WS_EX_CLIENTEDGE,
-        138,
-        226,
-        180,
+        134,
+        243,
+        196,
         24,
         ID_EDIT_HOTKEY,
-        fb,
+        font_body,
     )?;
-    make_child(
+    let l_hk_note = make_child(
         hwnd,
         w!("STATIC"),
-        "MOD_NOREPEAT",
+        "Sin repetición al mantener",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        332,
-        230,
-        120,
+        346,
+        246,
+        200,
         20,
         0,
-        fb,
+        font_body,
     )?;
 
-    // Section: Audio
-    make_child(
-        hwnd,
-        w!("BUTTON"),
-        "Audio (opt-in explícito)",
-        WINDOW_STYLE(BS_GROUPBOX as u32),
-        WINDOW_EX_STYLE(0),
-        18,
-        278,
-        458,
-        78,
-        0,
-        fb,
-    )?;
     let chk_sys_audio = make_child(
         hwnd,
         w!("BUTTON"),
         "Capturar audio del juego / sistema (WASAPI loopback)",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        34,
-        302,
-        410,
+        36,
+        320,
+        480,
         22,
         ID_CHK_SYS_AUDIO,
-        fb,
+        font_body,
     )?;
     let chk_mic = make_child(
         hwnd,
@@ -811,40 +1393,26 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         "Capturar micrófono (apagado por defecto)",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        34,
-        326,
-        410,
+        36,
+        344,
+        480,
         22,
         ID_CHK_MIC,
-        fb,
+        font_body,
     )?;
 
-    // Section: Clips y avisos
-    make_child(
-        hwnd,
-        w!("BUTTON"),
-        "Carpeta de clips y avisos",
-        WINDOW_STYLE(BS_GROUPBOX as u32),
-        WINDOW_EX_STYLE(0),
-        18,
-        366,
-        458,
-        148,
-        0,
-        fb,
-    )?;
-    make_child(
+    let l_dir = make_child(
         hwnd,
         w!("STATIC"),
-        "Carpeta:",
+        "Carpeta",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        34,
-        394,
-        62,
+        36,
+        418,
+        58,
         20,
         0,
-        fb,
+        font_body,
     )?;
     let edit_clips_dir = make_child(
         hwnd,
@@ -852,64 +1420,52 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         "clips",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
         WS_EX_CLIENTEDGE,
-        102,
-        390,
-        252,
+        100,
+        415,
+        270,
         24,
         ID_EDIT_CLIPS_DIR,
-        fb,
+        font_body,
     )?;
-    make_child(
+    let btn_browse = make_child(
         hwnd,
         w!("BUTTON"),
         "Examinar...",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        362,
-        389,
-        96,
+        378,
+        414,
+        88,
         26,
         ID_BTN_BROWSE_DIR,
-        fb,
+        font_body,
     )?;
-    make_child(
+    let btn_open_dir = make_child(
         hwnd,
         w!("BUTTON"),
-        "Biblioteca de clips",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
+        "Abrir",
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        34,
-        422,
-        138,
-        26,
-        ID_BTN_LIBRARY,
-        fb,
-    )?;
-    make_child(
-        hwnd,
-        w!("BUTTON"),
-        "Abrir carpeta",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
-        WINDOW_EX_STYLE(0),
-        180,
-        422,
-        118,
+        472,
+        414,
+        74,
         26,
         ID_BTN_OPEN_DIR,
-        fb,
+        font_body,
     )?;
+
     let chk_sound = make_child(
         hwnd,
         w!("BUTTON"),
         "Sonido al guardar",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        34,
-        454,
-        150,
+        36,
+        446,
+        160,
         22,
         ID_CHK_SOUND,
-        fb,
+        font_body,
     )?;
     let chk_toast = make_child(
         hwnd,
@@ -917,25 +1473,26 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         "Aviso visual con miniatura",
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        200,
-        454,
-        230,
+        214,
+        446,
+        240,
         22,
         ID_CHK_TOAST,
-        fb,
+        font_body,
     )?;
-    make_child(
+
+    let l_tsec = make_child(
         hwnd,
         w!("STATIC"),
-        "Duración (s):",
+        "Duración aviso (s)",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        34,
-        484,
-        82,
+        36,
+        474,
+        118,
         20,
         0,
-        fb,
+        font_body,
     )?;
     let edit_toast_sec = make_child(
         hwnd,
@@ -943,38 +1500,38 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         "3",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
         WS_EX_CLIENTEDGE,
-        122,
-        480,
-        54,
+        158,
+        471,
+        52,
         24,
         ID_EDIT_TOAST_SEC,
-        fb,
+        font_body,
     )?;
-    make_child(
+    let l_tpos = make_child(
         hwnd,
         w!("STATIC"),
-        "Posición:",
+        "Posición",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        200,
-        484,
-        64,
+        240,
+        474,
+        62,
         20,
         0,
-        fb,
+        font_body,
     )?;
     let combo_toast_pos = make_child(
         hwnd,
         w!("COMBOBOX"),
         "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0),
+        WINDOW_STYLE(CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        270,
-        480,
-        186,
+        310,
+        471,
+        236,
         140,
         ID_COMBO_TOAST_POS,
-        fb,
+        font_body,
     )?;
     add_combo_items(
         combo_toast_pos,
@@ -986,109 +1543,260 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         ],
     );
 
-    // Feedback line
     let lbl_feedback = make_child(
         hwnd,
         w!("STATIC"),
         "Listo. Sin captura activa hasta que elijas una fuente.",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        20,
-        524,
-        456,
+        24,
+        509,
+        536,
         20,
         0,
-        fb,
+        font_body,
     )?;
 
-    // Action buttons
-    make_child(
+    let btn_pick = make_child(
         hwnd,
         w!("BUTTON"),
         "Elegir fuente",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        18,
-        552,
-        108,
-        30,
+        20,
+        536,
+        136,
+        34,
         ID_BTN_PICK,
-        fb,
+        font_body,
     )?;
     let btn_toggle = make_child(
         hwnd,
         w!("BUTTON"),
         "Pausar",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        134,
-        552,
-        96,
-        30,
+        166,
+        536,
+        118,
+        34,
         ID_BTN_TOGGLE,
-        fb,
+        font_body,
     )?;
-    make_child(
+    let btn_save = make_child(
         hwnd,
         w!("BUTTON"),
         "Guardar config",
-        WINDOW_STYLE(BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0),
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        238,
-        552,
-        114,
-        30,
+        294,
+        536,
+        144,
+        34,
         ID_BTN_SAVE,
-        fb,
+        font_body,
     )?;
-    make_child(
+    let btn_hide = make_child(
         hwnd,
         w!("BUTTON"),
         "A bandeja",
-        WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        360,
-        552,
+        448,
+        536,
         116,
-        30,
+        34,
         ID_BTN_HIDE,
-        fb,
+        font_body,
     )?;
 
-    // Drop muted brush note cleanly; muted color reserved for future owner-draw controls.
-    let _ = theme.muted;
+    sg.extend([
+        l_preset,
+        combo_preset,
+        l_dur,
+        edit_duration,
+        l_br,
+        edit_bitrate,
+        l_gop,
+        edit_gop,
+        l_hk,
+        edit_hotkey,
+        l_hk_note,
+        chk_sys_audio,
+        chk_mic,
+        l_dir,
+        edit_clips_dir,
+        btn_browse,
+        btn_open_dir,
+        chk_sound,
+        chk_toast,
+        l_tsec,
+        edit_toast_sec,
+        l_tpos,
+        combo_toast_pos,
+        lbl_feedback,
+        btn_pick,
+        btn_toggle,
+        btn_save,
+        btn_hide,
+    ]);
+
+    // ─── Tab 1: Biblioteca ────────────────────────────────────────────────────
+    let lib_summary = make_child(
+        hwnd,
+        w!("STATIC"),
+        "0 clips",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        146,
+        96,
+        180,
+        18,
+        0,
+        font_body,
+    )?;
+    let lib_list = make_child(
+        hwnd,
+        w!("LISTBOX"),
+        "",
+        WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32 | WS_VSCROLL.0 | WS_TABSTOP.0),
+        WS_EX_CLIENTEDGE,
+        32,
+        122,
+        296,
+        430,
+        ID_LIB_LIST,
+        font_body,
+    )?;
+    let lib_name = make_child(
+        hwnd,
+        w!("STATIC"),
+        "Sin clip seleccionado",
+        WINDOW_STYLE(0x4000), // SS_ENDELLIPSIS
+        WINDOW_EX_STYLE(0),
+        366,
+        252,
+        184,
+        38,
+        0,
+        font_body,
+    )?;
+    let lib_size = make_child(
+        hwnd,
+        w!("STATIC"),
+        "",
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        366,
+        292,
+        184,
+        20,
+        0,
+        font_small,
+    )?;
+    let lib_open = make_child(
+        hwnd,
+        w!("BUTTON"),
+        "Abrir clip",
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
+        WINDOW_EX_STYLE(0),
+        366,
+        344,
+        184,
+        34,
+        ID_LIB_OPEN,
+        font_body,
+    )?;
+    let lib_folder = make_child(
+        hwnd,
+        w!("BUTTON"),
+        "Mostrar en carpeta",
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
+        WINDOW_EX_STYLE(0),
+        366,
+        388,
+        184,
+        32,
+        ID_LIB_FOLDER,
+        font_body,
+    )?;
+    let lib_refresh = make_child(
+        hwnd,
+        w!("BUTTON"),
+        "Actualizar lista",
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
+        WINDOW_EX_STYLE(0),
+        366,
+        430,
+        184,
+        32,
+        ID_LIB_REFRESH,
+        font_body,
+    )?;
+    let lib_delete = make_child(
+        hwnd,
+        w!("BUTTON"),
+        "Borrar clip",
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
+        WINDOW_EX_STYLE(0),
+        366,
+        516,
+        184,
+        34,
+        ID_LIB_DELETE,
+        font_body,
+    )?;
+
+    let lg = vec![
+        lib_summary,
+        lib_list,
+        lib_name,
+        lib_size,
+        lib_open,
+        lib_folder,
+        lib_refresh,
+        lib_delete,
+    ];
+
+    let _ = DT_WORDBREAK;
+
+    let controls = Controls {
+        hwnd,
+        lbl_status,
+        lbl_feedback,
+        tab_settings,
+        tab_library,
+        settings_group: sg,
+        library_group: lg,
+        combo_preset,
+        edit_duration,
+        edit_bitrate,
+        edit_gop,
+        edit_hotkey,
+        chk_sys_audio,
+        chk_mic,
+        edit_clips_dir,
+        chk_sound,
+        chk_toast,
+        edit_toast_sec,
+        combo_toast_pos,
+        btn_toggle,
+        lib_summary,
+        lib_list,
+        lib_name,
+        lib_size,
+    };
+    controls.apply_tab(initial_tab);
 
     if !start_hidden {
-        // SAFETY: shows our own top-level window without activating render loops.
+        // SAFETY: shows our single top-level window without rendering loops.
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = UpdateWindow(hwnd);
         }
     }
 
-    Ok((
-        Controls {
-            hwnd,
-            lbl_status,
-            lbl_feedback,
-            combo_preset,
-            edit_duration,
-            edit_bitrate,
-            edit_gop,
-            edit_hotkey,
-            chk_sys_audio,
-            chk_mic,
-            edit_clips_dir,
-            chk_sound,
-            chk_toast,
-            edit_toast_sec,
-            combo_toast_pos,
-            btn_toggle,
-        },
-        font_title,
-        font_body,
-        theme_guard,
-    ))
+    Ok((controls, paint_guard))
 }
 
 struct AppTray(NOTIFYICONDATAW);
@@ -1134,7 +1842,7 @@ impl AppTray {
         {
             *slot = unit;
         }
-        // SAFETY: updates our own registered notification icon.
+        // SAFETY: updates our own registered tray icon.
         unsafe {
             self.0.hIcon = LoadIconW(None, icon)?;
             let op = if initial { NIM_ADD } else { NIM_MODIFY };
@@ -1146,19 +1854,24 @@ impl AppTray {
     }
 
     fn show_menu(&self, hwnd: HWND, state: SessionState, has_source: bool) {
-        // SAFETY: builds, displays and immediately destroys a transient Win32 popup menu.
+        // SAFETY: transient Win32 popup menu destroyed immediately after TrackPopupMenu.
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
             };
-            let _ = AppendMenuW(menu, MF_STRING, MENU_SHOW, w!("Configuración"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_SHOW_SETTINGS, w!("Abrir ClipApp"));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_SHOW_LIBRARY,
+                w!("Biblioteca de clips"),
+            );
             let pick_label = if has_source {
                 w!("Cambiar fuente...")
             } else {
                 w!("Elegir fuente...")
             };
             let _ = AppendMenuW(menu, MF_STRING, MENU_PICK, pick_label);
-
             let toggle_flags = if has_source {
                 MF_STRING
             } else {
@@ -1170,14 +1883,12 @@ impl AppTray {
                 w!("Pausar captura")
             };
             let _ = AppendMenuW(menu, toggle_flags, MENU_TOGGLE, toggle_label);
-
             let save_flags = if state == SessionState::Active {
                 MF_STRING
             } else {
                 MF_STRING | MF_GRAYED
             };
             let _ = AppendMenuW(menu, save_flags, MENU_SAVE_CLIP, w!("Guardar clip ahora"));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_LIBRARY, w!("Biblioteca de clips"));
             let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_DIR, w!("Abrir carpeta de clips"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Salir"));
@@ -1197,11 +1908,11 @@ impl AppTray {
             let _ = DestroyMenu(menu);
             let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             match selected.0 as usize {
-                MENU_SHOW => push_event(UiEvent::ShowWindow),
+                MENU_SHOW_SETTINGS => push_event(UiEvent::ShowTab(InitialTab::Settings)),
+                MENU_SHOW_LIBRARY => push_event(UiEvent::ShowTab(InitialTab::Library)),
                 MENU_PICK => push_event(UiEvent::PickSource),
                 MENU_TOGGLE => push_event(UiEvent::TogglePause),
                 MENU_SAVE_CLIP => push_event(UiEvent::SaveClip),
-                MENU_LIBRARY => push_event(UiEvent::OpenLibrary),
                 MENU_OPEN_DIR => push_event(UiEvent::OpenClipsDir),
                 MENU_EXIT => push_event(UiEvent::ExitApp),
                 _ => (),
@@ -1227,7 +1938,7 @@ fn pick_item(hwnd: HWND) -> Result<Option<GraphicsCaptureItem>> {
     let wake_hwnd = hwnd.0 as isize;
     request.when(move |result| {
         let _ = tx.try_send(result);
-        // SAFETY: `hwnd` stays alive until the modal picker returns.
+        // SAFETY: `hwnd` stays alive until modal picker returns.
         let _ = unsafe {
             PostMessageW(
                 Some(HWND(wake_hwnd as *mut c_void)),
@@ -1254,7 +1965,7 @@ fn pick_item(hwnd: HWND) -> Result<Option<GraphicsCaptureItem>> {
             }
             Err(mpsc::TryRecvError::Empty) => (),
         }
-        // SAFETY: pump the STA cleanly without busy waiting until picker completes.
+        // SAFETY: pump the STA cleanly until the picker completes.
         unsafe {
             let ret = GetMessageW(&mut msg, None, 0, 0).0;
             if ret <= 0 {
@@ -1283,27 +1994,118 @@ fn set_status_timer(hwnd: HWND, active: bool) {
 
 fn update_status_ui(controls: &Controls, state: SessionState, cfg: &AppConfig, tray: &mut AppTray) {
     let mic = if cfg.microphone && state.is_active() {
-        "Micrófono ACTIVO"
+        "Mic ACTIVO"
     } else if cfg.microphone {
-        "Micrófono habilitado (en espera)"
+        "Mic en espera"
     } else {
-        "Micrófono apagado"
+        "Mic apagado"
     };
     let line = format!(
-        "{} · {} · {} Mbps · {} s · {mic}",
+        "{} · {} · {} Mbps · {mic}",
         state.label(),
         cfg.preset.as_str(),
         cfg.bitrate_mbps,
-        cfg.clip_seconds
     );
     Controls::set_text(controls.lbl_status, &line);
-    let toggle_label = if state == SessionState::Paused {
-        "Reanudar"
-    } else {
-        "Pausar"
+    Controls::set_text(
+        controls.btn_toggle,
+        if state == SessionState::Paused {
+            "Reanudar"
+        } else {
+            "Pausar"
+        },
+    );
+    PAINT.with(|cell| {
+        if let Some(p) = cell.borrow_mut().as_mut() {
+            p.snap.state = state;
+        }
+    });
+    // Repaint status dot area only.
+    let dot_rc = RECT {
+        left: 20,
+        top: 44,
+        right: 38,
+        bottom: 64,
     };
-    Controls::set_text(controls.btn_toggle, toggle_label);
+    // SAFETY: invalidates header dot and toggle button cleanly.
+    unsafe {
+        let _ = InvalidateRect(Some(controls.hwnd), Some(&dot_rc), false);
+        let _ = InvalidateRect(Some(controls.btn_toggle), None, true);
+    }
     let _ = tray.update(state, cfg.microphone && state.is_active(), false);
+}
+
+fn reload_library(controls: &Controls, clips: &mut Vec<LocalClip>, cfg: &AppConfig) {
+    let dir = config::resolve_clips_dir(&cfg.clips_dir);
+    *clips = library::list_clips(&dir).unwrap_or_default();
+    let total_bytes: u64 = clips.iter().map(|c| c.entry.bytes).sum();
+    Controls::set_text(
+        controls.lib_summary,
+        &format_library_summary(clips.len(), total_bytes),
+    );
+    let rows: Vec<HSTRING> = clips
+        .iter()
+        .map(|c| HSTRING::from(format_entry_row(&c.entry)))
+        .collect();
+    // SAFETY: populates our own Win32 LISTBOX with zero RefCell borrow held.
+    unsafe {
+        let _ = SendMessageW(
+            controls.lib_list,
+            LB_RESETCONTENT,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        );
+        for row in &rows {
+            let _ = SendMessageW(
+                controls.lib_list,
+                LB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(row.as_ptr() as isize)),
+            );
+        }
+        if !rows.is_empty() {
+            let _ = SendMessageW(
+                controls.lib_list,
+                LB_SETCURSEL,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            );
+        }
+    }
+    update_library_preview(controls, clips);
+}
+
+fn update_library_preview(controls: &Controls, clips: &[LocalClip]) {
+    let sel_idx = controls.list_selected();
+    let sel_clip = sel_idx.and_then(|i| clips.get(i));
+    let thumb = if let Some(clip) = sel_clip {
+        Controls::set_text(controls.lib_name, &clip.entry.name);
+        Controls::set_text(controls.lib_size, &format_bytes(clip.entry.bytes));
+        // Guard against corrupt files or decoder panics; zero RefCell borrow held during MF.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            encoder::extract_thumbnail_sized(&clip.path, PREVIEW_W as u32, PREVIEW_H as u32)
+        }))
+        .ok()
+        .and_then(std::result::Result::ok)
+    } else {
+        Controls::set_text(controls.lib_name, "Sin clip seleccionado");
+        Controls::set_text(controls.lib_size, "");
+        None
+    };
+    PAINT.with(|cell| {
+        if let Some(p) = cell.borrow_mut().as_mut() {
+            p.snap.preview_present = thumb.is_some();
+            p.preview = thumb;
+        }
+    });
+    let rc = RECT {
+        left: PREVIEW_X,
+        top: PREVIEW_Y,
+        right: PREVIEW_X + PREVIEW_W,
+        bottom: PREVIEW_Y + PREVIEW_H,
+    };
+    // SAFETY: invalidates only the preview rectangle.
+    let _ = unsafe { InvalidateRect(Some(controls.hwnd), Some(&rc), true) };
 }
 
 struct LiveSession {
@@ -1372,8 +2174,12 @@ impl LiveSession {
     }
 }
 
-/// Runs the native tray + settings window application until the user explicitly chooses "Salir".
-pub fn run(start_hidden: bool) -> Result<()> {
+/// Runs the unified single-window tabbed ClipApp host until explicit `Salir` from tray.
+pub fn run(start_hidden: bool, initial_tab: InitialTab) -> Result<()> {
+    let Some(_instance) = SingleInstance::acquire_or_focus() else {
+        return Ok(());
+    };
+
     let config_path = config::default_config_path();
     let (mut cfg, existed) = match config::load(&config_path) {
         Ok(v) => v,
@@ -1383,7 +2189,7 @@ pub fn run(start_hidden: bool) -> Result<()> {
         }
     };
 
-    let (controls, _font_title, _font_body, _theme_guard) = create_ui_window(start_hidden)?;
+    let (controls, _paint_guard) = create_ui_window(start_hidden, initial_tab)?;
     controls.load_from(&cfg);
     if existed {
         controls.feedback(&format!("Config cargada desde {}", config_path.display()));
@@ -1410,11 +2216,19 @@ pub fn run(start_hidden: bool) -> Result<()> {
     let mut session_state = SessionState::NoSource;
     let mut live: Option<LiveSession> = None;
     let mut last_save: Option<Instant> = None;
+    let mut current_tab = initial_tab;
+    let mut clips: Vec<LocalClip> = Vec::new();
+
+    if initial_tab == InitialTab::Library {
+        reload_library(&controls, &mut clips, &cfg);
+    }
 
     let handle_exports = |results: Vec<Result<encoder::ExportSummary>>,
                           cfg: &AppConfig,
                           controls: &Controls,
-                          toast: &ToastWindow| {
+                          toast: &ToastWindow,
+                          clips: &mut Vec<LocalClip>,
+                          current_tab: InitialTab| {
         for r in results {
             match r {
                 Ok(s) => {
@@ -1439,7 +2253,9 @@ pub fn run(start_hidden: bool) -> Result<()> {
                             duration_secs: cfg.toast_seconds,
                         });
                     }
-                    crate::library_ui::refresh_if_open(config::resolve_clips_dir(&cfg.clips_dir));
+                    if current_tab == InitialTab::Library {
+                        reload_library(controls, clips, cfg);
+                    }
                 }
                 Err(e) => {
                     let err_text = e.to_string();
@@ -1467,30 +2283,42 @@ pub fn run(start_hidden: bool) -> Result<()> {
     let mut msg = MSG::default();
 
     loop {
-        // SAFETY: block cleanly in GetMessageW with zero busy waiting.
+        // SAFETY: blocks cleanly in GetMessageW with zero busy waiting.
         let got = unsafe { GetMessageW(&mut msg, None, 0, 0).0 };
         if got <= 0 {
             break;
         }
-        // SAFETY: process keyboard shortcuts and dispatch window messages.
+        // SAFETY: dispatches Win32 messages on this STA.
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
-        handle_exports(exporter.poll_results(), &cfg, &controls, &toast);
+        handle_exports(
+            exporter.poll_results(),
+            &cfg,
+            &controls,
+            &toast,
+            &mut clips,
+            current_tab,
+        );
 
         while let Some(ev) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
             match ev {
-                UiEvent::ShowWindow => {
-                    // SAFETY: brings our own settings window to foreground.
+                UiEvent::ShowTab(tab) => {
+                    current_tab = tab;
+                    controls.apply_tab(tab);
+                    if tab == InitialTab::Library {
+                        reload_library(&controls, &mut clips, &cfg);
+                    }
+                    // SAFETY: brings our single window to foreground.
                     unsafe {
                         let _ = ShowWindow(controls.hwnd, SW_SHOW);
                         let _ = SetForegroundWindow(controls.hwnd);
                     }
                 }
                 UiEvent::HideWindow => {
-                    // SAFETY: hides settings window without stopping capture or tray.
+                    // SAFETY: hides the single window without stopping capture or tray.
                     unsafe {
                         let _ = ShowWindow(controls.hwnd, SW_HIDE);
                     }
@@ -1510,7 +2338,9 @@ pub fn run(start_hidden: bool) -> Result<()> {
                                 controls.feedback(&format!("{e}"));
                             } else {
                                 cfg = next;
-                                crate::library_ui::refresh_if_open(chosen);
+                                if current_tab == InitialTab::Library {
+                                    reload_library(&controls, &mut clips, &cfg);
+                                }
                                 controls.feedback(&format!(
                                     "Carpeta de clips guardada: {}",
                                     cfg.clips_dir
@@ -1527,10 +2357,63 @@ pub fn run(start_hidden: bool) -> Result<()> {
                         controls.feedback(&format!("{e}"));
                     }
                 }
-                UiEvent::OpenLibrary => {
-                    let dir = config::resolve_clips_dir(&cfg.clips_dir);
-                    if let Err(e) = crate::library_ui::open_or_focus(dir, false) {
+                UiEvent::LibSelChange => {
+                    update_library_preview(&controls, &clips);
+                }
+                UiEvent::LibOpenSelected => {
+                    if let Some(clip) = controls.list_selected().and_then(|i| clips.get(i))
+                        && let Err(e) = library::open_clip(&clip.path)
+                    {
                         controls.feedback(&format!("{e}"));
+                    }
+                }
+                UiEvent::LibOpenFolder => {
+                    let dir = config::resolve_clips_dir(&cfg.clips_dir);
+                    let res = match controls.list_selected().and_then(|i| clips.get(i)) {
+                        Some(clip) => library::reveal_clip(&clip.path, &dir),
+                        None => config::open_folder(&dir),
+                    };
+                    if let Err(e) = res {
+                        controls.feedback(&format!("{e}"));
+                    }
+                }
+                UiEvent::LibRefresh => {
+                    reload_library(&controls, &mut clips, &cfg);
+                }
+                UiEvent::LibDeleteSelected => {
+                    let Some(clip) = controls.list_selected().and_then(|i| clips.get(i)).cloned()
+                    else {
+                        continue;
+                    };
+                    let dir = config::resolve_clips_dir(&cfg.clips_dir);
+                    let text = HSTRING::from(format!(
+                        "¿Seguro que quieres borrar permanentemente este clip?\n\n{}\n({})",
+                        clip.entry.name,
+                        format_bytes(clip.entry.bytes)
+                    ));
+                    // SAFETY: confirmation dialog defaulting to NO (`MB_DEFBUTTON2`).
+                    let answer = unsafe {
+                        MessageBoxW(
+                            Some(controls.hwnd),
+                            &text,
+                            w!("Confirmar borrado"),
+                            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+                        )
+                    };
+                    if answer == IDYES {
+                        if let Err(e) = library::delete_clip_guarded(&clip.path, &dir) {
+                            let err = HSTRING::from(e.to_string());
+                            unsafe {
+                                let _ = MessageBoxW(
+                                    Some(controls.hwnd),
+                                    &err,
+                                    w!("ClipApp"),
+                                    MB_OK | MB_ICONERROR,
+                                );
+                            }
+                        } else {
+                            reload_library(&controls, &mut clips, &cfg);
+                        }
                     }
                 }
                 UiEvent::PickSource => {
@@ -1551,13 +2434,11 @@ pub fn run(start_hidden: bool) -> Result<()> {
                     match LiveSession::start(item, wake.clone(), &cfg) {
                         Ok(sess) => {
                             live = Some(sess);
-                            if let TransitionOutcome::Changed(next) =
-                                transition(session_state, SessionEvent::SourceSelected)
-                            {
-                                session_state = next;
-                            } else {
-                                session_state = SessionState::Active;
-                            }
+                            session_state =
+                                match transition(session_state, SessionEvent::SourceSelected) {
+                                    TransitionOutcome::Changed(next) => next,
+                                    TransitionOutcome::Ignored(_) => SessionState::Active,
+                                };
                             set_status_timer(controls.hwnd, true);
                             update_status_ui(&controls, session_state, &cfg, &mut tray);
                             controls.feedback(&format!(
@@ -1652,7 +2533,6 @@ pub fn run(start_hidden: bool) -> Result<()> {
                             continue;
                         }
                     };
-                    // Validate/register the new hotkey under an alternate ID before dropping the old one.
                     if next_cfg.hotkey != cfg.hotkey || hotkey.is_none() {
                         match GlobalHotkey::register_hwnd(
                             controls.hwnd,
@@ -1694,19 +2574,23 @@ pub fn run(start_hidden: bool) -> Result<()> {
                     update_status_ui(&controls, session_state, &cfg, &mut tray);
                 }
                 UiEvent::ExportDone => {
-                    handle_exports(exporter.poll_results(), &cfg, &controls, &toast);
+                    handle_exports(
+                        exporter.poll_results(),
+                        &cfg,
+                        &controls,
+                        &toast,
+                        &mut clips,
+                        current_tab,
+                    );
                 }
                 UiEvent::SourceClosed => {
                     if let Some(old) = live.take() {
                         old.stop();
                     }
-                    if let TransitionOutcome::Changed(next) =
-                        transition(session_state, SessionEvent::Closed)
-                    {
-                        session_state = next;
-                    } else {
-                        session_state = SessionState::SourceClosed;
-                    }
+                    session_state = match transition(session_state, SessionEvent::Closed) {
+                        TransitionOutcome::Changed(next) => next,
+                        TransitionOutcome::Ignored(_) => SessionState::SourceClosed,
+                    };
                     set_status_timer(controls.hwnd, false);
                     update_status_ui(&controls, session_state, &cfg, &mut tray);
                     controls.feedback("La ventana capturada se cerró. Elige otra fuente.");
@@ -1735,14 +2619,13 @@ pub fn run(start_hidden: bool) -> Result<()> {
                 UiEvent::ExitApp => {
                     set_status_timer(controls.hwnd, false);
                     wake.clear();
-                    crate::library_ui::close_if_open();
                     if let Some(old) = live.take() {
                         old.stop();
                     }
                     drop(hotkey.take());
                     let _ = exporter.finish();
                     drop(tray);
-                    // SAFETY: destroys our own window and exits cleanly.
+                    // SAFETY: destroys our single window and exits cleanly.
                     unsafe {
                         let _ = DestroyWindow(controls.hwnd);
                         PostQuitMessage(0);

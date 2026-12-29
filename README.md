@@ -4,6 +4,8 @@ Grabadora local ligera de repeticiones para **Windows 11 x64**. Interfaz nativa 
 
 **Versión `0.1.0` · Fases 00–11 · MIT License**
 
+Ejecutar **`clipapp.exe`** directamente abre una **única ventana nativa sin terminal**, con dos pestañas integradas (**`Ajustes`** | **`Biblioteca`**), tarjetas redondeadas claro/oscuro, botones planos, instancia única y ocultado a la bandeja al pulsar **`X`**.
+
 ## Características principales
 
 - **Captura GPU eficiente:** Windows Graphics Capture + D3D11 + conversión directa BGRA → NV12 con `VideoProcessorBlt` (`D3D11_VIDEO_USAGE_OPTIMAL_SPEED`) y `Flush()` para evitar bloqueos.
@@ -20,8 +22,8 @@ Grabadora local ligera de repeticiones para **Windows 11 x64**. Interfaz nativa 
 
 | Escenario | Resultado real |
 |---|---|
-| Binario `release` total | **`1 071 104` bytes (~1,02 MiB)** |
-| Oculto en bandeja (reposo) | **`2,95 MiB` privados**, `0` temporizadores activos |
+| Binario `release` total (`IMAGE_SUBSYSTEM_WINDOWS_GUI`) | **`1 058 816` bytes (~1,01 MiB)** |
+| Oculto en bandeja (reposo) | **`2,80 MiB` privados**, `279` handles, `0` temporizadores activos |
 | Biblioteca abierta (68 clips + miniatura) | **`6,94 MiB` privados**, `403` handles |
 | `--encode-test 1080p30 10 2 5` (GPU 99 %) | `150/150` (**0 drops**), `0,08 %` CPU, `116,45 MiB`, `p50 16,00 ms`, `PTS err 0` |
 | `--encode-test 720p30 5 2 5` (GPU 99 %) | `150/150` (**0 drops**), `0,16 %` CPU, `97,55 MiB`, `p50 15,60 ms`, `PTS err 0` |
@@ -33,13 +35,13 @@ Grabadora local ligera de repeticiones para **Windows 11 x64**. Interfaz nativa 
 ## Uso rápido
 
 ```powershell
-# Ventana de configuración + icono de bandeja (sin captura hasta elegir fuente)
-.\target\release\clipapp.exe --ui
+# Abrir ClipApp (sin terminal; ventana única con pestañas Ajustes | Biblioteca)
+.\target\release\clipapp.exe
 
 # Arrancar directamente oculto en bandeja
 .\target\release\clipapp.exe --tray
 
-# Abrir biblioteca local de clips o listar por consola
+# Abrir directamente en la pestaña Biblioteca o listar por consola
 .\target\release\clipapp.exe --library
 .\target\release\clipapp.exe --clips
 ```

@@ -68,7 +68,7 @@ if (-not $SkipShortcuts) {
     $lnkPath = Join-Path $startMenu "ClipApp.lnk"
     $shortcut = $shell.CreateShortcut($lnkPath)
     $shortcut.TargetPath = $destExe
-    $shortcut.Arguments = "--ui"
+    $shortcut.Arguments = ""
     $shortcut.WorkingDirectory = $TargetDir
     $shortcut.Description = "ClipApp — Grabadora local ligera de repetición"
     $shortcut.Save()
@@ -79,7 +79,7 @@ if (-not $SkipShortcuts) {
         $deskLnk = Join-Path $desktop "ClipApp.lnk"
         $deskShortcut = $shell.CreateShortcut($deskLnk)
         $deskShortcut.TargetPath = $destExe
-        $deskShortcut.Arguments = "--ui"
+        $deskShortcut.Arguments = ""
         $deskShortcut.WorkingDirectory = $TargetDir
         $deskShortcut.Description = "ClipApp — Grabadora local ligera de repetición"
         $deskShortcut.Save()

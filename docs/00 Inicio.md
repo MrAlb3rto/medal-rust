@@ -35,4 +35,4 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-MVP `0.1.0` empaquetado (`dist/ClipApp-0.1.0-win11-x64.zip`). Ejecutar `.\scripts\install-local.ps1` si quieres instalarlo en `%LOCALAPPDATA%\ClipApp` o completar las validaciones largas pendientes de [[10 Fases/Fase 10 - Rendimiento y Compatibilidad]].
+Ejecuta `.\target\release\clipapp.exe` (o `.\scripts\install-local.ps1`): ahora abre **sin terminal**, en **una sola ventana con pestañas (`Ajustes` | `Biblioteca`)**, instancia única y se oculta a bandeja al pulsar **X**.

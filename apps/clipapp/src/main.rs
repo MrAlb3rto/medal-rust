@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 compile_error!("ClipApp requires Windows 11 x64/MSVC.");
 
@@ -7,7 +8,6 @@ mod config;
 mod desktop;
 mod encoder;
 mod library;
-mod library_ui;
 mod metrics;
 mod session;
 mod toast;
@@ -24,6 +24,7 @@ use windows::{
     Win32::{
         Foundation::E_FAIL,
         System::{
+            Console::{ATTACH_PARENT_PROCESS, AttachConsole},
             SystemInformation::IMAGE_FILE_MACHINE_AMD64,
             Threading::{GetCurrentProcess, IsWow64Process2},
             WinRT::{RO_INIT_SINGLETHREADED, RO_INIT_TYPE, RoInitialize, RoUninitialize},
@@ -72,8 +73,25 @@ fn platform() -> Result<()> {
     Ok(())
 }
 
+fn attach_parent_console_if_cli(args: &[std::ffi::OsString]) {
+    let is_gui_only =
+        args.is_empty() || matches!(args, [a] if a == "--ui" || a == "--tray" || a == "--library");
+    if !is_gui_only {
+        // SAFETY: only attaches to the launching terminal when invoked with CLI flags;
+        // double-clicking clipapp.exe never opens or allocates a console window.
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    attach_parent_console_if_cli(&args);
+    if args.is_empty() {
+        let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
+        platform()?;
+        let _mf = encoder::Runtime::new()?;
+        return ui::run(false, ui::InitialTab::Settings);
+    }
     if let [arg, file, preset] = args.as_slice()
         && arg == "--check-output"
     {
@@ -133,9 +151,7 @@ fn main() -> Result<()> {
         let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
         platform()?;
         let _mf = encoder::Runtime::new()?;
-        let cfg_path = config::default_config_path();
-        let (cfg, _) = config::load(&cfg_path).unwrap_or_default();
-        return library_ui::run_standalone(config::resolve_clips_dir(&cfg.clips_dir));
+        return ui::run(false, ui::InitialTab::Library);
     }
     if let [arg, rest @ ..] = args.as_slice()
         && arg == "--toast-test"
@@ -156,7 +172,7 @@ fn main() -> Result<()> {
         let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
         platform()?;
         let _mf = encoder::Runtime::new()?;
-        return ui::run(start_hidden);
+        return ui::run(start_hidden, ui::InitialTab::Settings);
     }
     if matches!(args.as_slice(), [arg] if arg == "--windows") {
         let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;

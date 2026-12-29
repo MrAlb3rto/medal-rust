@@ -264,5 +264,20 @@
   - Ciclo aislado en `%TEMP%`: extracción → `install-local.ps1` → `SHA256_MATCH=True` (`29a9216a394b410c8bb78b1f65a25657b76f308cc8db2946849771869486aa20`) → `clipapp.exe --config-test` (`EXIT=0`) → `uninstall-local.ps1` (`INSTALLED_EXISTS_AFTER_UNINSTALL=False`).
 - Pendiente para publicación pública: firma digital Authenticode y validaciones ampliadas de Fase 10 (soak 30 min, FPS A/B/C, AMD/Intel, TDR físico).
 
+## 29/12/2026 — Sesión 17 · Antigravity · main · UI unificada sin terminal e instancia única
+
+- Alberto pidió una interfaz más agradable, sin abrir ventana de terminal, en una sola ventana con pestañas y ocultado a bandeja al pulsar **X**. Base `322d424`.
+- Archivos creados/modificados/eliminados:
+  - `apps/clipapp/Cargo.toml`: features estándar `Win32_System_Console` y `Win32_Security` (0 dependencias externas nuevas).
+  - `apps/clipapp/src/main.rs`: `#![cfg_attr(not(test), windows_subsystem = "windows")]`, `AttachConsole(ATTACH_PARENT_PROCESS)` solo con flags CLI, y lanzamiento directo de la UI sin argumentos.
+  - `apps/clipapp/src/ui.rs`: ventana única moderna (`600×626`, centrada) con pestañas **`Ajustes`** | **`Biblioteca`**, tarjetas redondeadas (`RoundRect`), botones planos (`BS_OWNERDRAW`), punto de estado, instancia única (`CreateMutexW`), y `WM_CLOSE` → `SW_HIDE`.
+  - `apps/clipapp/src/library_ui.rs`: eliminado (integrado dentro de `ui.rs`).
+  - `apps/clipapp/src/encoder/mod.rs`: reexportado `extract_thumbnail_sized()`.
+  - `scripts/install-local.ps1`, `README.md`, `00 Inicio`, `01 Estado` y `03 Registro`.
+- Resultados reales:
+  - `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `release` (**`1 058 816` bytes**, **`PE_SUBSYSTEM=2`** GUI).
+  - Runtime: abierta `2,80 MiB` privados / `279` handles / `0,109 s` CPU; tras `CloseMainWindow()`: `HasExited=false`, `WindowHandle=0`, `2,80 MiB`, `0,109 s` CPU; segunda instancia: `SecondExited=true`, `FirstRestored=true`.
+- Pendiente: validación visual por Alberto de la nueva ventana unificada y `git push`.
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.
