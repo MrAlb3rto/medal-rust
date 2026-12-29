@@ -18,9 +18,9 @@ use windows::{
                 BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLEARTYPE_QUALITY,
                 CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
                 DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-                DeleteObject, DrawTextW, EndPaint, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, FillRect,
-                HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, SelectObject,
-                SetBkMode, SetTextColor, StretchDIBits, TRANSPARENT,
+                DeleteObject, DrawTextW, EndPaint, FF_SWISS, FillRect, HFONT, InvalidateRect,
+                OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode, SetTextColor,
+                StretchDIBits, TRANSPARENT,
             },
         },
         Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT},
@@ -92,8 +92,8 @@ fn work_area() -> WorkArea {
 }
 
 fn create_font(height: i32, bold: bool) -> HFONT {
-    let weight = if bold { FW_SEMIBOLD.0 } else { FW_NORMAL.0 } as i32;
-    // SAFETY: static face name, standard Segoe UI metrics.
+    let weight = if bold { 700 } else { 500 };
+    // SAFETY: Windows 11 rounder variable font (falls back cleanly to Segoe UI).
     unsafe {
         CreateFontW(
             height,
@@ -109,7 +109,7 @@ fn create_font(height: i32, bold: bool) -> HFONT {
             CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY,
             DEFAULT_PITCH.0 as u32 | FF_SWISS.0 as u32,
-            w!("Segoe UI"),
+            w!("Segoe UI Variable Display"),
         )
     }
 }

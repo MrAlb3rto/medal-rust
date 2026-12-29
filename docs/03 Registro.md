@@ -301,5 +301,16 @@
   - `apps/clipapp/src/toast.rs`: misma paleta medianoche/ámbar.
 - Resultados reales: `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `release` (`PE_SUBSYSTEM=2`), icono y `VERSIONINFO` verificados en el binario, ZIP regenerado.
 
+## 29/12/2026 — Sesión 20 · Antigravity · main · Barra integrada, selector visual con previews y fuente redondeada
+
+- Alberto pidió: (1) integrar la barra de título con logo y botones en una sola pieza, (2) añadir previews reales bonitos de cada ventana al elegir fuente y (3) cambiar a una fuente más redondeada y gordita. Base `a664d7d`.
+- Archivos creados/modificados:
+  - `apps/clipapp/src/session.rs`: añadido `rect: (i32, i32, i32, i32)` a `MonitorCandidate`.
+  - `apps/clipapp/src/source_picker.rs` (nuevo): galería modal redondeada de 2 columnas (`576×478`) con miniaturas reales `238×122` (`StretchBlt` `HALFTONE` para monitores, `PrintWindow` `PW_RENDERFULLCONTENT` con fallback para ventanas), *hover* ámbar, scroll y opción clásica.
+  - `apps/clipapp/src/main.rs`: `mod source_picker;`.
+  - `apps/clipapp/src/ui.rs`: ventana sin marco `WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU` (`584×588`) con `DWMWA_BORDER_COLOR`, cabecera unificada con **`—`** / **`×`** y arrastre `WM_NCHITTEST -> HTCAPTION`; `Elegir fuente ▾` abre `source_picker`.
+  - `ui.rs`, `dropdown.rs`, `source_picker.rs`, `toast.rs`: tipografía **`Segoe UI Variable Display`** pesos `500/600/700`.
+- Cero dependencias externas y cero features nuevas. `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `release` (`PE_SUBSYSTEM=2`) y ZIP regenerados.
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

@@ -172,6 +172,7 @@ pub struct MonitorCandidate {
     pub id: u64,
     pub label: String,
     pub primary: bool,
+    pub rect: (i32, i32, i32, i32), // (left, top, width, height)
 }
 
 unsafe extern "system" fn monitor_proc(
@@ -201,6 +202,7 @@ unsafe extern "system" fn monitor_proc(
             id: hmon.0 as usize as u64,
             label,
             primary,
+            rect: (info.rcMonitor.left, info.rcMonitor.top, w, h),
         });
     }
     BOOL(1)

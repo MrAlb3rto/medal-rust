@@ -32,7 +32,7 @@ use windows::{
         Foundation::*,
         Graphics::{
             Dwm::{
-                DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+                DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
                 DwmSetWindowAttribute,
             },
             Gdi::{
@@ -40,10 +40,10 @@ use windows::{
                 CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET,
                 DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
                 DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawTextW, Ellipse,
-                EndPaint, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, FillRect, HBRUSH, HDC, HFONT,
-                InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY,
-                ScreenToClient, SelectClipRgn, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-                StretchDIBits, TRANSPARENT, UpdateWindow,
+                EndPaint, FF_SWISS, FillRect, HBRUSH, HDC, HFONT, InvalidateRect,
+                OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY, ScreenToClient,
+                SelectClipRgn, SelectObject, SetBkColor, SetBkMode, SetTextColor, StretchDIBits,
+                TRANSPARENT, UpdateWindow,
             },
         },
         System::{
@@ -71,18 +71,19 @@ const HOTKEY_ALT_ID: i32 = 2;
 const HOTKEY_COOLDOWN: Duration = Duration::from_millis(250);
 const DWMWCP_ROUND: i32 = 2;
 
-const WIN_W: i32 = 600;
-const WIN_H: i32 = 626;
-const CLIENT_W: i32 = 584;
+const WIN_W: i32 = 584;
+const WIN_H: i32 = 588;
 
 const PREVIEW_X: i32 = 364;
 const PREVIEW_Y: i32 = 134;
 const PREVIEW_W: i32 = 188;
 const PREVIEW_H: i32 = 106;
 
-// Navigation tab buttons
+// Navigation tab + integrated window chrome buttons
 const ID_TAB_SETTINGS: u16 = 50;
 const ID_TAB_LIBRARY: u16 = 51;
+const ID_BTN_MIN: u16 = 52;
+const ID_BTN_CLOSE: u16 = 53;
 
 // Settings tab control IDs
 const ID_COMBO_PRESET: u16 = 101;
@@ -397,8 +398,9 @@ impl Drop for SingleInstance {
 }
 
 fn create_font(height: i32, bold: bool) -> HFONT {
-    let weight = if bold { FW_SEMIBOLD.0 } else { FW_NORMAL.0 } as i32;
-    // SAFETY: static face name, standard Segoe UI metrics.
+    // Rounder, plumper Windows 11 variable font (falls back cleanly to Segoe UI).
+    let weight = if bold { 700 } else { 500 };
+    // SAFETY: static face name, standard Segoe UI Variable metrics.
     unsafe {
         CreateFontW(
             height,
@@ -414,7 +416,7 @@ fn create_font(height: i32, bold: bool) -> HFONT {
             CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY,
             DEFAULT_PITCH.0 as u32 | FF_SWISS.0 as u32,
-            w!("Segoe UI"),
+            w!("Segoe UI Variable Display"),
         )
     }
 }
@@ -586,6 +588,28 @@ fn paint_owner_button(di: &DrawItem, p: &PaintData) {
             true,
             p.snap.tab == InitialTab::Library,
         ),
+        ID_BTN_MIN => (
+            if pressed {
+                t.btn_secondary_pressed
+            } else {
+                t.header
+            },
+            if pressed { t.border } else { t.header },
+            t.muted,
+            false,
+            false,
+        ),
+        ID_BTN_CLOSE => (
+            if pressed { t.danger } else { t.header },
+            if pressed { t.danger } else { t.header },
+            if pressed {
+                colorref(255, 255, 255)
+            } else {
+                t.muted
+            },
+            false,
+            false,
+        ),
         ID_COMBO_PRESET | ID_COMBO_TOAST_POS => (
             if pressed { t.btn_secondary } else { t.input },
             t.border,
@@ -650,23 +674,23 @@ fn paint_owner_button(di: &DrawItem, p: &PaintData) {
                 let _ = DeleteObject(acc_br.into());
             }
         } else {
-            let bg_br = CreateSolidBrush(
-                if matches!(
-                    id,
-                    ID_COMBO_PRESET
-                        | ID_COMBO_TOAST_POS
-                        | ID_BTN_BROWSE_DIR
-                        | ID_BTN_OPEN_DIR
-                        | ID_LIB_OPEN
-                        | ID_LIB_FOLDER
-                        | ID_LIB_REFRESH
-                        | ID_LIB_DELETE
-                ) {
-                    t.card
-                } else {
-                    t.bg
-                },
-            );
+            let bg_br = CreateSolidBrush(if matches!(id, ID_BTN_MIN | ID_BTN_CLOSE) {
+                t.header
+            } else if matches!(
+                id,
+                ID_COMBO_PRESET
+                    | ID_COMBO_TOAST_POS
+                    | ID_BTN_BROWSE_DIR
+                    | ID_BTN_OPEN_DIR
+                    | ID_LIB_OPEN
+                    | ID_LIB_FOLDER
+                    | ID_LIB_REFRESH
+                    | ID_LIB_DELETE
+            ) {
+                t.card
+            } else {
+                t.bg
+            });
             FillRect(di.hdc, &di.rc_item, bg_br);
             let _ = DeleteObject(bg_br.into());
 
@@ -737,6 +761,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 push_event(UiEvent::HideWindow);
                 LRESULT(0)
             }
+            WM_NCHITTEST => {
+                // Allow dragging the integrated frameless window from anywhere on the header bar.
+                let hit = DefWindowProcW(hwnd, msg, w, l);
+                if hit.0 == HTCLIENT as isize {
+                    let x = (l.0 & 0xFFFF) as i16 as i32;
+                    let y = ((l.0 >> 16) & 0xFFFF) as i16 as i32;
+                    let mut pt = POINT { x, y };
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                    if pt.y < 70 && pt.x < 340 {
+                        return LRESULT(HTCAPTION as isize);
+                    }
+                }
+                hit
+            }
             SHOW_WINDOW_MSG => {
                 push_event(UiEvent::ShowTab(InitialTab::Settings));
                 LRESULT(0)
@@ -776,6 +814,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                     (_, c) if c == BN_CLICKED as u16 => match id {
                         ID_TAB_SETTINGS => push_event(UiEvent::ShowTab(InitialTab::Settings)),
                         ID_TAB_LIBRARY => push_event(UiEvent::ShowTab(InitialTab::Library)),
+                        ID_BTN_MIN => {
+                            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                        }
+                        ID_BTN_CLOSE => push_event(UiEvent::HideWindow),
                         ID_COMBO_PRESET => push_event(UiEvent::PickPreset),
                         ID_COMBO_TOAST_POS => push_event(UiEvent::PickToastPos),
                         ID_BTN_PICK => push_event(UiEvent::PickSource),
@@ -1100,7 +1142,6 @@ struct Controls {
     chk_toast: HWND,
     edit_toast_sec: HWND,
     combo_toast_pos: HWND,
-    btn_pick: HWND,
     btn_toggle: HWND,
     lib_summary: HWND,
     lib_list: HWND,
@@ -1368,7 +1409,8 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
     }
 
     let (px, py) = center_position(WIN_W, WIN_H);
-    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    // Frameless unified window: logo, tabs, minimize and close live on ONE integrated bar.
+    let style = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU;
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
@@ -1387,7 +1429,6 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
     };
     if theme.dark {
         let dark_val: i32 = 1;
-        // SAFETY: native Windows 11 dark title bar.
         let _ = unsafe {
             DwmSetWindowAttribute(
                 hwnd,
@@ -1398,6 +1439,7 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         };
     }
     let corner = DWMWCP_ROUND;
+    let border_col = theme.border;
     let _ = unsafe {
         DwmSetWindowAttribute(
             hwnd,
@@ -1406,8 +1448,16 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
             size_of::<i32>() as u32,
         )
     };
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&border_col as *const COLORREF).cast::<c_void>(),
+            size_of::<COLORREF>() as u32,
+        )
+    };
 
-    // Header status + tabs (always visible)
+    // Unified header bar: logo + status + tabs + minimize/close controls
     let lbl_status = make_child(
         hwnd,
         w!("STATIC"),
@@ -1416,7 +1466,7 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         WINDOW_EX_STYLE(0),
         82,
         43,
-        280,
+        256,
         20,
         0,
         font_body,
@@ -1427,9 +1477,9 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         "Ajustes",
         WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        CLIENT_W - 216,
-        18,
-        94,
+        340,
+        15,
+        80,
         42,
         ID_TAB_SETTINGS,
         font_body,
@@ -1440,12 +1490,38 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         "Biblioteca",
         WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        CLIENT_W - 116,
-        18,
-        98,
+        424,
+        15,
+        88,
         42,
         ID_TAB_LIBRARY,
         font_body,
+    )?;
+    let _btn_min = make_child(
+        hwnd,
+        w!("BUTTON"),
+        "—",
+        WINDOW_STYLE(BS_OWNERDRAW as u32),
+        WINDOW_EX_STYLE(0),
+        518,
+        20,
+        26,
+        28,
+        ID_BTN_MIN,
+        font_body,
+    )?;
+    let _btn_close = make_child(
+        hwnd,
+        w!("BUTTON"),
+        "×",
+        WINDOW_STYLE(BS_OWNERDRAW as u32),
+        WINDOW_EX_STYLE(0),
+        547,
+        20,
+        26,
+        28,
+        ID_BTN_CLOSE,
+        font_title,
     )?;
 
     // ─── Tab 0: Ajustes ───────────────────────────────────────────────────────
@@ -1995,7 +2071,6 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         chk_toast,
         edit_toast_sec,
         combo_toast_pos,
-        btn_pick,
         btn_toggle,
         lib_summary,
         lib_list,
@@ -2707,54 +2782,31 @@ pub fn run(start_hidden: bool, initial_tab: InitialTab) -> Result<()> {
                     }
                 }
                 UiEvent::PickSource => {
-                    enum Choice {
-                        Monitor(u64),
-                        Window(u64),
-                        SystemPicker,
-                    }
-                    let mut choices: Vec<Choice> = Vec::new();
-                    let mut items: Vec<DropdownItem> = Vec::new();
-                    for mon in session::list_monitors() {
-                        items.push(DropdownItem {
-                            label: mon.label,
-                            badge: Some("Pantalla".to_owned()),
-                            selected: false,
-                        });
-                        choices.push(Choice::Monitor(mon.id));
-                    }
-                    if let Ok(windows) = session::list_windows() {
-                        for win in windows {
-                            items.push(DropdownItem {
-                                label: win.title,
-                                badge: Some(win.exe_name.unwrap_or_else(|| "Ventana".to_owned())),
-                                selected: false,
-                            });
-                            choices.push(Choice::Window(win.id));
-                        }
-                    }
-                    items.push(DropdownItem {
-                        label: "Abrir selector clásico de Windows...".to_owned(),
-                        badge: Some("Sistema".to_owned()),
-                        selected: false,
-                    });
-                    choices.push(Choice::SystemPicker);
-
-                    let Some(idx) = show_dropdown(
+                    let (bg_header, card_bg) = PAINT
+                        .with(|cell| {
+                            cell.borrow()
+                                .as_ref()
+                                .map(|p| (p.theme.header, p.theme.card))
+                        })
+                        .unwrap_or((colorref(18, 25, 38), colorref(22, 30, 46)));
+                    let Some(choice) = crate::source_picker::show_source_picker(
                         controls.hwnd,
-                        controls.btn_pick,
-                        items,
                         dropdown_colors,
-                        360,
+                        bg_header,
+                        card_bg,
                     ) else {
                         continue;
                     };
-                    let picked = match choices.get(idx) {
-                        Some(Choice::Monitor(id)) => {
-                            session::create_item_for_monitor(*id).map(Some)
+                    let picked = match choice {
+                        crate::source_picker::SourceChoice::Monitor(id) => {
+                            session::create_item_for_monitor(id).map(Some)
                         }
-                        Some(Choice::Window(id)) => session::create_item_for_window(*id).map(Some),
-                        Some(Choice::SystemPicker) => pick_item(controls.hwnd),
-                        None => Ok(None),
+                        crate::source_picker::SourceChoice::Window(id) => {
+                            session::create_item_for_window(id).map(Some)
+                        }
+                        crate::source_picker::SourceChoice::SystemPicker => {
+                            pick_item(controls.hwnd)
+                        }
                     };
                     let picked = match picked {
                         Ok(item) => item,

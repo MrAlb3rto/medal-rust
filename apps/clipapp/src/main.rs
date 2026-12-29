@@ -11,6 +11,7 @@ mod encoder;
 mod library;
 mod metrics;
 mod session;
+mod source_picker;
 mod toast;
 mod ui;
 
