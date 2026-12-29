@@ -11,8 +11,8 @@
 | 06 | Gestión de sesión | Elegir ventana, detección opcional, exigir selección si duda; pausa y recuperación | Validado por Alberto. Recuperación TDR física pendiente |
 | 07 | Bandeja y configuración | Apariencia original; cerrar/ocultar a bandeja, restaurar, guardar config, salir de verdad | Validado por Alberto (`--ui` OK; notó ausencia de aviso/sonido de Fase 08) |
 | 08 | Confirmación y preview | Aviso no intrusivo + miniatura real + sonido solo tras guardado; error diferenciado | Validado por Alberto en uso real (`release` compilado) |
-| 09 | Biblioteca de clips | Lista local, abrir archivo/carpeta y borrar con confirmación; editor queda opcional | Implementado (`--clips`, `--library`, botón/menú en `--ui`, `6,94 MiB` con 68 clips). Pendiente prueba interactiva |
-| 10 | Rendimiento y compatibilidad | Benchmarks por preset y GPU; prueba larga, memoria estable, fallbacks medidos | Pendiente |
+| 09 | Biblioteca de clips | Lista local, abrir archivo/carpeta y borrar con confirmación; editor queda opcional | Validado por Alberto. Fix crash `RefCell` en clips sin portada y botón `Examinar...` añadidos |
+| 10 | Rendimiento y compatibilidad | Benchmarks por preset y GPU; prueba larga, memoria estable, fallbacks medidos | Matriz 4 presets + replay medida en RTX 3060 (GPU 99 %). Soak 30 min, FPS A/B/C y AMD/Intel pendientes |
 | 11 | Distribución | Instalador, documentación, licencia y desinstalación limpia | Pendiente |
 
 **Primer MVP técnico:** fase 04 (vídeo + atajo).

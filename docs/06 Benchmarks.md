@@ -199,6 +199,20 @@ Pruebas reales en RTX 3060 (`--replay-test`, patrón GPU en tiempo real → MFT 
   - MP4 generado: `clips/clip-720p30-4s-1798553571158532400.mp4` (`2 676 883` bytes).
   - *Nota:* prueba sintética QPC; falta medir sincronía real en juego con `--audio` y `--mic`.
 
+### Matriz de presets y replay · Fase 10 · 29/12/2026
+
+Binario `release` (`1 071 104` bytes) en **RTX 3060**, driver `621.47`, **GPU 3D al 99 %**, VRAM `5714 MiB`, PCIe Gen 3 ×1. Todos con `EXIT=0`, `Error máximo PTS = 0 × 100ns` y `DTS inferidos = 0`.
+
+| Prueba | Entrada → Salida | FPS real | Descartes | CPU | Privada / WS | Handles | e2e p50 / p95 / max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `--encode-test 720p30 5 2 5` | 150 → **150** | **30,000** | **0** | **0,16 %** | `97,55 / 64,95 MiB` | `581` | `15,60 / 26,80 / 28,77 ms` |
+| `--encode-test 720p60 8 2 5` | 300 → 211 | 41,41 | 89 | 0,34 % | `99,16 / 65,51 MiB` | `582` | `116,90 / 128,10 / 139,16 ms` |
+| `--encode-test 1080p30 10 2 5` | 150 → **150** | **30,000** | **0** | **0,08 %** | `116,45 / 64,86 MiB` | `577` | `16,00 / 27,60 / 29,25 ms` |
+| `--encode-test 1080p60 15 2 5` | 300 → 202 | 39,64 | 98 | 0,34 % | `118,48 / 65,73 MiB` | `582` | `119,50 / 129,10 / 147,32 ms` |
+| `--replay-test 1080p60 15 2 5 8` | 285 exportados | 41,40 | — | 0,50 % | `212,61 / 153,63 MiB` | `690` | export `1,04 s` (`evict_gops=1`) |
+
+UI en reposo/oculta en bandeja: `2,95 MiB` privados (`0` temporizadores). Biblioteca abierta (68 clips + miniatura real): `6,94 MiB` privados.
+
 ## Objetivos para pruebas posteriores
 
 Los objetivos son provisionalmente <3% CPU y <3% pérdida de FPS durante captura hardware, y memoria de proceso <150 MiB en preset 1080p60/30 s; no son resultados ni promesas. La memoria depende directamente del bitrate y la duración.

@@ -155,4 +155,11 @@ mod tests {
         assert_eq!(&bu.bgra[0..4], &[0, 0, 255, 255]);
         assert_eq!(&bu.bgra[8..12], &[255, 0, 0, 255]);
     }
+
+    #[test]
+    fn downscale_rejects_short_or_zero_stride_buffers() {
+        let tiny = vec![0u8; 4];
+        assert!(downscale_rgb32(&tiny, 2, 2, 8, 2, 2).is_err());
+        assert!(downscale_rgb32(&tiny, 2, 2, 0, 2, 2).is_err());
+    }
 }

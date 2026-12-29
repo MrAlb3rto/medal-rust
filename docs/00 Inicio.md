@@ -30,7 +30,8 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[10 Fases/Fase 07 - Bandeja y Configuracion]]
 - [[10 Fases/Fase 08 - Confirmacion y Preview]]
 - [[10 Fases/Fase 09 - Biblioteca de Clips]]
+- [[10 Fases/Fase 10 - Rendimiento y Compatibilidad]]
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-Probar `--clips`, `--library` y el botón **Biblioteca** en `--ui` según [[10 Fases/Fase 09 - Biblioteca de Clips]].
+Probar **Examinar...** (selector de carpeta) y clicar clips sin portada en la biblioteca; revisar [[10 Fases/Fase 10 - Rendimiento y Compatibilidad]] antes de pasar a Fase 11 (Distribución).

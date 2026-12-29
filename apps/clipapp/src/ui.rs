@@ -65,6 +65,7 @@ const ID_EDIT_HOTKEY: u16 = 105;
 const ID_CHK_SYS_AUDIO: u16 = 106;
 const ID_CHK_MIC: u16 = 107;
 const ID_EDIT_CLIPS_DIR: u16 = 108;
+const ID_BTN_BROWSE_DIR: u16 = 115;
 const ID_BTN_OPEN_DIR: u16 = 109;
 const ID_BTN_LIBRARY: u16 = 114;
 const ID_CHK_SOUND: u16 = 110;
@@ -103,6 +104,7 @@ enum UiEvent {
     TogglePause,
     SaveClip,
     SaveConfig,
+    BrowseClipsDir,
     OpenClipsDir,
     OpenLibrary,
     TrayMenu,
@@ -279,6 +281,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                         ID_BTN_TOGGLE => push_event(UiEvent::TogglePause),
                         ID_BTN_SAVE => push_event(UiEvent::SaveConfig),
                         ID_BTN_HIDE => push_event(UiEvent::HideWindow),
+                        ID_BTN_BROWSE_DIR => push_event(UiEvent::BrowseClipsDir),
                         ID_BTN_OPEN_DIR => push_event(UiEvent::OpenClipsDir),
                         ID_BTN_LIBRARY => push_event(UiEvent::OpenLibrary),
                         _ => (),
@@ -545,7 +548,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             510,
-            600,
+            632,
             None,
             None,
             Some(wc.hInstance),
@@ -820,13 +823,13 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
     make_child(
         hwnd,
         w!("BUTTON"),
-        "Carpeta de clips y avisos (Fase 08)",
+        "Carpeta de clips y avisos",
         WINDOW_STYLE(BS_GROUPBOX as u32),
         WINDOW_EX_STYLE(0),
         18,
         366,
         458,
-        118,
+        148,
         0,
         fb,
     )?;
@@ -851,7 +854,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WS_EX_CLIENTEDGE,
         102,
         390,
-        164,
+        252,
         24,
         ID_EDIT_CLIPS_DIR,
         fb,
@@ -859,12 +862,25 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
     make_child(
         hwnd,
         w!("BUTTON"),
-        "Biblioteca",
+        "Examinar...",
         WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        274,
+        362,
         389,
-        82,
+        96,
+        26,
+        ID_BTN_BROWSE_DIR,
+        fb,
+    )?;
+    make_child(
+        hwnd,
+        w!("BUTTON"),
+        "Biblioteca de clips",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
+        WINDOW_EX_STYLE(0),
+        34,
+        422,
+        138,
         26,
         ID_BTN_LIBRARY,
         fb,
@@ -875,9 +891,9 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         "Abrir carpeta",
         WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        362,
-        389,
-        96,
+        180,
+        422,
+        118,
         26,
         ID_BTN_OPEN_DIR,
         fb,
@@ -889,7 +905,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         34,
-        422,
+        454,
         150,
         22,
         ID_CHK_SOUND,
@@ -902,7 +918,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         200,
-        422,
+        454,
         230,
         22,
         ID_CHK_TOAST,
@@ -915,7 +931,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         34,
-        452,
+        484,
         82,
         20,
         0,
@@ -928,7 +944,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
         WS_EX_CLIENTEDGE,
         122,
-        448,
+        480,
         54,
         24,
         ID_EDIT_TOAST_SEC,
@@ -941,7 +957,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         200,
-        452,
+        484,
         64,
         20,
         0,
@@ -954,7 +970,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0),
         WINDOW_EX_STYLE(0),
         270,
-        448,
+        480,
         186,
         140,
         ID_COMBO_TOAST_POS,
@@ -978,7 +994,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         20,
-        492,
+        524,
         456,
         20,
         0,
@@ -993,7 +1009,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         18,
-        520,
+        552,
         108,
         30,
         ID_BTN_PICK,
@@ -1006,7 +1022,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         134,
-        520,
+        552,
         96,
         30,
         ID_BTN_TOGGLE,
@@ -1019,7 +1035,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         238,
-        520,
+        552,
         114,
         30,
         ID_BTN_SAVE,
@@ -1032,7 +1048,7 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         360,
-        520,
+        552,
         116,
         30,
         ID_BTN_HIDE,
@@ -1481,6 +1497,29 @@ pub fn run(start_hidden: bool) -> Result<()> {
                 }
                 UiEvent::TrayMenu => {
                     tray.show_menu(controls.hwnd, session_state, live.is_some());
+                }
+                UiEvent::BrowseClipsDir => {
+                    let current = config::resolve_clips_dir(&cfg.clips_dir);
+                    match config::pick_folder(controls.hwnd, Some(&current)) {
+                        Ok(Some(chosen)) => {
+                            let path_text = chosen.to_string_lossy().into_owned();
+                            Controls::set_text(controls.edit_clips_dir, &path_text);
+                            let mut next = cfg.clone();
+                            next.clips_dir = path_text;
+                            if let Err(e) = config::save_atomic(&config_path, &next) {
+                                controls.feedback(&format!("{e}"));
+                            } else {
+                                cfg = next;
+                                crate::library_ui::refresh_if_open(chosen);
+                                controls.feedback(&format!(
+                                    "Carpeta de clips guardada: {}",
+                                    cfg.clips_dir
+                                ));
+                            }
+                        }
+                        Ok(None) => (),
+                        Err(e) => controls.feedback(&format!("No se pudo elegir carpeta: {e}")),
+                    }
                 }
                 UiEvent::OpenClipsDir => {
                     let dir = config::resolve_clips_dir(&cfg.clips_dir);

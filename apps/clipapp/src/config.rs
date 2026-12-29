@@ -6,8 +6,18 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows::{
-    Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-    core::{HSTRING, Result, w},
+    Win32::{
+        Foundation::{ERROR_CANCELLED, HWND},
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
+        UI::{
+            Shell::{
+                FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog,
+                IFileOpenDialog, SHCreateItemFromParsingName, SIGDN_FILESYSPATH, ShellExecuteW,
+            },
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        },
+    },
+    core::{HRESULT, HSTRING, Result, w},
 };
 
 /// Returns `%APPDATA%\ClipApp\config.toml` (or local `config.toml` if unset).
@@ -105,6 +115,45 @@ pub fn open_folder(path: &Path) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Opens the native Windows folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
+/// Returns `Ok(None)` when the user cancels.
+pub fn pick_folder(owner: HWND, initial: Option<&Path>) -> Result<Option<PathBuf>> {
+    let cancelled = HRESULT::from_components(1, 7, ERROR_CANCELLED.0);
+    // SAFETY: creates the standard COM folder dialog on this STA thread, reads the
+    // selected filesystem path, and frees the COM string with `CoTaskMemFree`.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let opts = dialog.GetOptions()?;
+        dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)?;
+        dialog.SetTitle(w!("Elegir carpeta para guardar clips"))?;
+        if let Some(dir) = initial
+            && dir.is_dir()
+        {
+            let wide = HSTRING::from(dir.as_os_str());
+            if let Ok(item) =
+                SHCreateItemFromParsingName::<_, _, windows::Win32::UI::Shell::IShellItem>(
+                    &wide, None,
+                )
+            {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+        match dialog.Show(Some(owner)) {
+            Ok(()) => (),
+            Err(e) if e.code() == cancelled => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let item = dialog.GetResult()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path_str = pwstr
+            .to_string()
+            .map_err(|e| crate::fail(&format!("Ruta de carpeta inválida: {e}")));
+        CoTaskMemFree(Some(pwstr.0.cast()));
+        Ok(Some(PathBuf::from(path_str?)))
+    }
 }
 
 /// Converts persisted `AppConfig` into the encoder `Config` used by `Capture`.

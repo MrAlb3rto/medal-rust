@@ -239,5 +239,18 @@
   - Smoke `--library`: `PrivateMiB=6,94`, `WorkingSetMiB=27,58`, `Handles=403`, cierre limpio `HasExited=true`.
 - Pendiente: validación manual interactiva antes de pasar a Fase 10 (Rendimiento y compatibilidad).
 
+## 29/12/2026 — Sesión 15 · Antigravity · main · Fixes biblioteca/carpeta + Benchmarks Fase 10
+
+- Alberto validó la galería y pidió: (1) elegir carpeta de clips con selector nativo y (2) corregir el crash al clicar clips sin portada. Autorizó pasar a Fase 10. Base `2aeb6d7`.
+- Causa raíz del crash: `reload_list()` y `on_selection_changed()` mantenían `LIB_STATE.borrow_mut()` mientras llamaban a `SetWindowTextW`, `SendMessageW` y `MFCreateSourceReaderFromURL` (que pueden despachar mensajes STA reentrantes que llaman a `LIB_STATE.borrow()`).
+- Archivos modificados/creados:
+  - `apps/clipapp/src/library_ui.rs`: desacoplado `RefCell` de todas las llamadas Win32/MF, `catch_unwind` al decodificar portada y etiqueta `"Sin portada"`.
+  - `apps/clipapp/src/encoder/thumb.rs`: test `downscale_rejects_short_or_zero_stride_buffers`.
+  - `apps/clipapp/src/config.rs` y `apps/clipapp/src/ui.rs`: `pick_folder()` (`IFileOpenDialog` + `FOS_PICKFOLDERS`) y botón **`Examinar...`** con guardado atómico y refresco de biblioteca.
+  - Docs actualizados: `00 Inicio`, `01 Estado`, `02 Roadmap`, `03 Registro`, `06 Benchmarks`, y nueva ficha `10 Fases/Fase 10 - Rendimiento y Compatibilidad.md`.
+- Resultados reales (`fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `release` **`1 071 104` bytes**):
+  - RTX 3060 (driver `621.47`, GPU 99 %, PCIe 3.0 ×1): `720p30` `150/150` (`0` drops, `0,16 %` CPU, `p50 15,60 ms`), `720p60` `211/300` (`89` drops, `0,34 %` CPU, `p50 116,90 ms`), `1080p30` `150/150` (`0` drops, `0,08 %` CPU, `p50 16,00 ms`), `1080p60` `202/300` (`98` drops, `0,34 %` CPU, `p50 119,50 ms`), `--replay-test 1080p60 15 2 5 8` (`285` frames exportados en `1,04 s`, `0,50 %` CPU, `PTS err 0`).
+- Pendiente: soak ≥30 min en juego real, comparativa A/B/C FPS/1 % lows, GPUs AMD/Intel y confirmación para Fase 11 (Distribución).
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

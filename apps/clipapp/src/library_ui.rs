@@ -109,69 +109,105 @@ fn selected_index(list: HWND) -> Option<usize> {
 }
 
 fn reload_list() {
+    // Snapshot handles/dir before doing ANY Win32 SendMessage or filesystem work
+    // so re-entrant WM_CTLCOLOR*/WM_PAINT callbacks can never hit RefCell borrow_mut.
+    let Some((hwnd, list, lbl_summary, dir)) = LIB_STATE.with(|cell| {
+        let b = cell.borrow();
+        let st = b.as_ref()?;
+        Some((st.hwnd, st.list, st.lbl_summary, st.dir.clone()))
+    }) else {
+        return;
+    };
+    let clips = library::list_clips(&dir).unwrap_or_default();
+    let total_bytes: u64 = clips.iter().map(|c| c.entry.bytes).sum();
+    let summary = format_library_summary(clips.len(), total_bytes);
+    let rows: Vec<HSTRING> = clips
+        .iter()
+        .map(|c| HSTRING::from(format_entry_row(&c.entry)))
+        .collect();
+
     LIB_STATE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        let Some(st) = borrow.as_mut() else {
-            return;
-        };
-        st.clips = library::list_clips(&st.dir).unwrap_or_default();
-        st.preview = None;
-        let total_bytes: u64 = st.clips.iter().map(|c| c.entry.bytes).sum();
-        set_text(
-            st.lbl_summary,
-            &format_library_summary(st.clips.len(), total_bytes),
-        );
-        // SAFETY: resets and populates our own Win32 LISTBOX.
-        unsafe {
-            let _ = SendMessageW(st.list, LB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
-            for clip in &st.clips {
-                let row = HSTRING::from(format_entry_row(&clip.entry));
-                let _ = SendMessageW(
-                    st.list,
-                    LB_ADDSTRING,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(row.as_ptr() as isize)),
-                );
-            }
-            if !st.clips.is_empty() {
-                let _ = SendMessageW(st.list, LB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
-            }
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            st.clips = clips;
+            st.preview = None;
         }
-        update_preview_for_selection(st);
-        // SAFETY: repaints preview slot cleanly.
-        let _ = unsafe { InvalidateRect(Some(st.hwnd), None, true) };
+    });
+
+    set_text(lbl_summary, &summary);
+    // SAFETY: resets and populates our own Win32 LISTBOX with no RefCell borrow held.
+    unsafe {
+        let _ = SendMessageW(list, LB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+        for row in &rows {
+            let _ = SendMessageW(
+                list,
+                LB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(row.as_ptr() as isize)),
+            );
+        }
+        if !rows.is_empty() {
+            let _ = SendMessageW(list, LB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+        }
+    }
+    update_preview_for_selection();
+    // SAFETY: repaints preview slot cleanly with no RefCell borrow held.
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+}
+
+fn update_preview_for_selection() {
+    // Copy out metadata before calling SetWindowTextW or MF (both can pump STA messages).
+    let Some((list, lbl_name, lbl_size, selected)) = LIB_STATE.with(|cell| {
+        let b = cell.borrow();
+        let st = b.as_ref()?;
+        let idx = selected_index(st.list);
+        let clip = idx.and_then(|i| st.clips.get(i)).cloned();
+        Some((st.list, st.lbl_name, st.lbl_size, (idx, clip)))
+    }) else {
+        return;
+    };
+    let _ = list;
+    let (sel_idx, sel_clip) = selected;
+    let Some(clip) = sel_clip else {
+        set_text(lbl_name, "Sin clip seleccionado");
+        set_text(lbl_size, "");
+        LIB_STATE.with(|cell| {
+            if let Some(st) = cell.borrow_mut().as_mut() {
+                st.preview = None;
+            }
+        });
+        return;
+    };
+    set_text(lbl_name, &clip.entry.name);
+    set_text(lbl_size, &format_bytes(clip.entry.bytes));
+    // Guard against both MF errors and any unexpected panic inside decoder probing.
+    let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        encoder::extract_thumbnail(&clip.path)
+    }))
+    .ok()
+    .and_then(std::result::Result::ok);
+    // Only commit the thumbnail if the user hasn't already changed selection.
+    LIB_STATE.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut()
+            && selected_index(st.list) == sel_idx
+        {
+            st.preview = extracted;
+        }
     });
 }
 
-fn update_preview_for_selection(st: &mut LibState) {
-    let sel = selected_index(st.list).and_then(|i| st.clips.get(i));
-    if let Some(clip) = sel {
-        set_text(st.lbl_name, &clip.entry.name);
-        set_text(st.lbl_size, &format_bytes(clip.entry.bytes));
-        st.preview = encoder::extract_thumbnail(&clip.path).ok();
-    } else {
-        set_text(st.lbl_name, "Sin clip seleccionado");
-        set_text(st.lbl_size, "");
-        st.preview = None;
-    }
-}
-
 fn on_selection_changed() {
-    LIB_STATE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        let Some(st) = borrow.as_mut() else {
-            return;
-        };
-        update_preview_for_selection(st);
+    update_preview_for_selection();
+    let hwnd = LIB_STATE.with(|cell| cell.borrow().as_ref().map(|s| s.hwnd));
+    if let Some(h) = hwnd {
         let rc = RECT {
             left: PREVIEW_X,
             top: PREVIEW_Y,
             right: PREVIEW_X + THUMB_WIDTH as i32,
             bottom: PREVIEW_Y + THUMB_HEIGHT as i32,
         };
-        // SAFETY: invalidates only the preview rectangle.
-        let _ = unsafe { InvalidateRect(Some(st.hwnd), Some(&rc), true) };
-    });
+        // SAFETY: invalidates only the preview rectangle with no RefCell borrow held.
+        let _ = unsafe { InvalidateRect(Some(h), Some(&rc), true) };
+    }
 }
 
 fn on_open_selected() {
@@ -405,6 +441,25 @@ unsafe extern "system" fn lib_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                         });
                         FillRect(hdc, &rect, slot);
                         let _ = DeleteObject(slot.into());
+                        SetBkMode(hdc, TRANSPARENT);
+                        SetTextColor(
+                            hdc,
+                            if st.dark {
+                                colorref(168, 172, 184)
+                            } else {
+                                colorref(96, 102, 115)
+                            },
+                        );
+                        let mut label: Vec<u16> = "Sin portada".encode_utf16().collect();
+                        let mut tr = rect;
+                        let _ = windows::Win32::Graphics::Gdi::DrawTextW(
+                            hdc,
+                            &mut label,
+                            &mut tr,
+                            windows::Win32::Graphics::Gdi::DT_CENTER
+                                | windows::Win32::Graphics::Gdi::DT_VCENTER
+                                | windows::Win32::Graphics::Gdi::DT_SINGLELINE,
+                        );
                     }
                 });
                 let _ = EndPaint(hwnd, &ps);
