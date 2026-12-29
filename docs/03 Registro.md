@@ -279,5 +279,17 @@
   - Runtime: abierta `2,80 MiB` privados / `279` handles / `0,109 s` CPU; tras `CloseMainWindow()`: `HasExited=false`, `WindowHandle=0`, `2,80 MiB`, `0,109 s` CPU; segunda instancia: `SecondExited=true`, `FirstRestored=true`.
 - Pendiente: validación visual por Alberto de la nueva ventana unificada y `git push`.
 
+## 29/12/2026 — Sesión 18 · Antigravity · main · Desplegable redondeado de fuentes y controles sin bordes cuadrados
+
+- Alberto envió captura y pidió: (1) sustituir el selector grande de Windows por un desplegable propio redondeado y (2) redondear todos los bordes cuadrados (`COMBOBOX`, `EDIT`, `LISTBOX` y miniatura). Base `35789c5`.
+- Archivos creados/modificados:
+  - `apps/clipapp/src/session.rs`: añadidos `MonitorCandidate`, `list_monitors()`, `create_item_for_monitor()` y `pub fn create_item_for_window()`.
+  - `apps/clipapp/src/dropdown.rs` (nuevo): popup redondeado claro/oscuro con *hover*, scroll por rueda, badges y cierre automático al perder foco / `Esc`.
+  - `apps/clipapp/src/main.rs`: `mod dropdown;`.
+  - `apps/clipapp/src/ui.rs`: desplegable propio en **`Elegir fuente ▾`** (pantallas + ventanas + fallback clásico opcional), `Preset` y `Posición` convertidos a pills redondeadas owner-drawn, quitado `WS_EX_CLIENTEDGE` en los 6 `EDIT` y `LISTBOX` con contenedores `RoundRect`, y miniatura recortada con `CreateRoundRectRgn`.
+- Cero dependencias externas y cero features nuevas en `Cargo.toml`.
+- Resultados reales: `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `cargo build` (debug): OK. `cargo build --release`: `os error 5` por `clipapp.exe` abierto en sesión del usuario (no cerrado).
+- Pendiente: cerrar ClipApp desde bandeja → **Salir**, compilar `release` y validar visualmente.
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

@@ -6,6 +6,7 @@ mod audio;
 mod capture;
 mod config;
 mod desktop;
+mod dropdown;
 mod encoder;
 mod library;
 mod metrics;

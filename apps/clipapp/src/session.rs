@@ -8,7 +8,8 @@ use std::ffi::c_void;
 use windows::{
     Graphics::Capture::GraphicsCaptureItem,
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HWND, LPARAM},
+        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT},
+        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
         System::{
             Threading::{
                 OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -165,8 +166,58 @@ pub fn print_windows() -> Result<()> {
     Ok(())
 }
 
+/// Minimal metadata for a connected display monitor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorCandidate {
+    pub id: u64,
+    pub label: String,
+    pub primary: bool,
+}
+
+unsafe extern "system" fn monitor_proc(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    // SAFETY: `lparam` points to the live stack-allocated Vec inside `list_monitors`.
+    let out = unsafe { &mut *(lparam.0 as *mut Vec<MonitorCandidate>) };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: queries standard monitor rectangle and primary flag.
+    if unsafe { GetMonitorInfoW(hmon, &mut info).as_bool() } {
+        let w = (info.rcMonitor.right - info.rcMonitor.left).abs();
+        let h = (info.rcMonitor.bottom - info.rcMonitor.top).abs();
+        let primary = (info.dwFlags & 1) != 0; // MONITORINFOF_PRIMARY
+        let idx = out.len() + 1;
+        let label = if primary {
+            format!("Pantalla {idx} · {w}×{h} (principal)")
+        } else {
+            format!("Pantalla {idx} · {w}×{h}")
+        };
+        out.push(MonitorCandidate {
+            id: hmon.0 as usize as u64,
+            label,
+            primary,
+        });
+    }
+    BOOL(1)
+}
+
+/// Enumerates connected display monitors (primary first).
+pub fn list_monitors() -> Vec<MonitorCandidate> {
+    let mut list: Vec<MonitorCandidate> = Vec::new();
+    let ptr = (&mut list as *mut Vec<MonitorCandidate>) as isize;
+    // SAFETY: `list` outlives the synchronous `EnumDisplayMonitors` call.
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(monitor_proc), LPARAM(ptr)) };
+    list.sort_by_key(|m| !m.primary);
+    list
+}
+
 /// Builds a WGC capture item for an already-enumerated HWND after verifying it is still alive.
-fn create_item_for_window(hwnd_raw: u64) -> Result<GraphicsCaptureItem> {
+pub fn create_item_for_window(hwnd_raw: u64) -> Result<GraphicsCaptureItem> {
     let hwnd = HWND(hwnd_raw as usize as *mut c_void);
     // SAFETY: check the handle is still a valid window before calling WinRT interop.
     if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
@@ -177,6 +228,14 @@ fn create_item_for_window(hwnd_raw: u64) -> Result<GraphicsCaptureItem> {
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
     // SAFETY: `hwnd` was enumerated from `EnumWindows` and verified live with `IsWindow`.
     unsafe { interop.CreateForWindow(hwnd) }
+}
+
+/// Builds a WGC capture item for an already-enumerated monitor handle.
+pub fn create_item_for_monitor(hmon_raw: u64) -> Result<GraphicsCaptureItem> {
+    let hmon = HMONITOR(hmon_raw as usize as *mut c_void);
+    let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+    // SAFETY: `hmon` was enumerated synchronously from `EnumDisplayMonitors`.
+    unsafe { interop.CreateForMonitor(hmon) }
 }
 
 /// Resolves a capture source using opt-in matching if `hint` is provided.

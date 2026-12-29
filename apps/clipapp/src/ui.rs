@@ -6,8 +6,10 @@ use crate::{
     capture::{Capture, Source},
     config,
     desktop::{EXPORT_DONE_MSG, GlobalHotkey, SOURCE_CLOSED_MSG, WakeOwner},
+    dropdown::{DropdownColors, DropdownItem, show_dropdown},
     encoder::{self, ReplayExporter, ReplayHandle, Thumbnail},
     library::{self, LocalClip},
+    session,
     toast::{ToastMessage, ToastWindow, play_sound},
 };
 use clip_core::{
@@ -34,14 +36,14 @@ use windows::{
                 DwmSetWindowAttribute,
             },
             Gdi::{
-                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLEARTYPE_QUALITY,
-                CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET,
+                BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+                CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET,
                 DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
                 DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawTextW, Ellipse,
                 EndPaint, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, FillRect, HBRUSH, HDC, HFONT,
                 InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY,
-                ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, StretchDIBits,
-                TRANSPARENT, UpdateWindow,
+                ScreenToClient, SelectClipRgn, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+                StretchDIBits, TRANSPARENT, UpdateWindow,
             },
         },
         System::{
@@ -120,9 +122,6 @@ const MENU_OPEN_DIR: usize = 306;
 const MENU_EXIT: usize = 307;
 
 // Built-in Win32 control messages
-const CB_ADDSTRING: u32 = 0x0143;
-const CB_SETCURSEL: u32 = 0x014E;
-const CB_GETCURSEL: u32 = 0x0147;
 const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
 const BST_CHECKED: usize = 1;
@@ -147,6 +146,8 @@ enum UiEvent {
     ShowTab(InitialTab),
     HideWindow,
     PickSource,
+    PickPreset,
+    PickToastPos,
     TogglePause,
     SaveClip,
     SaveConfig,
@@ -455,6 +456,7 @@ fn paint_owner_button(di: &DrawItem, p: &PaintData) {
     let t = p.theme;
 
     let label = Controls::get_text(di.hwnd_item);
+    let is_combo = matches!(id, ID_COMBO_PRESET | ID_COMBO_TOAST_POS);
     let (mut fill, border, text_color, is_tab, tab_active) = match id {
         ID_TAB_SETTINGS => (
             t.header,
@@ -477,6 +479,13 @@ fn paint_owner_button(di: &DrawItem, p: &PaintData) {
             },
             true,
             p.snap.tab == InitialTab::Library,
+        ),
+        ID_COMBO_PRESET | ID_COMBO_TOAST_POS => (
+            if pressed { t.btn_secondary } else { t.input },
+            t.border,
+            t.text,
+            false,
+            false,
         ),
         ID_BTN_PICK | ID_BTN_SAVE | ID_LIB_OPEN => (
             if pressed { t.accent_pressed } else { t.accent },
@@ -529,7 +538,9 @@ fn paint_owner_button(di: &DrawItem, p: &PaintData) {
             let bg_br = CreateSolidBrush(
                 if matches!(
                     id,
-                    ID_BTN_BROWSE_DIR
+                    ID_COMBO_PRESET
+                        | ID_COMBO_TOAST_POS
+                        | ID_BTN_BROWSE_DIR
                         | ID_BTN_OPEN_DIR
                         | ID_LIB_OPEN
                         | ID_LIB_FOLDER
@@ -567,12 +578,37 @@ fn paint_owner_button(di: &DrawItem, p: &PaintData) {
         SetTextColor(di.hdc, if disabled { t.muted } else { text_color });
         let mut wide: Vec<u16> = label.encode_utf16().collect();
         let mut tr = di.rc_item;
-        DrawTextW(
-            di.hdc,
-            &mut wide,
-            &mut tr,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
+        if is_combo {
+            tr.left += 10;
+            tr.right -= 24;
+            DrawTextW(
+                di.hdc,
+                &mut wide,
+                &mut tr,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            let mut arrow: Vec<u16> = "▾".encode_utf16().collect();
+            let mut ar = RECT {
+                left: di.rc_item.right - 22,
+                top: di.rc_item.top,
+                right: di.rc_item.right - 8,
+                bottom: di.rc_item.bottom,
+            };
+            SetTextColor(di.hdc, t.muted);
+            DrawTextW(
+                di.hdc,
+                &mut arrow,
+                &mut ar,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        } else {
+            DrawTextW(
+                di.hdc,
+                &mut wide,
+                &mut tr,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
         SelectObject(di.hdc, old_font);
     }
 }
@@ -625,6 +661,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                     (_, c) if c == BN_CLICKED as u16 => match id {
                         ID_TAB_SETTINGS => push_event(UiEvent::ShowTab(InitialTab::Settings)),
                         ID_TAB_LIBRARY => push_event(UiEvent::ShowTab(InitialTab::Library)),
+                        ID_COMBO_PRESET => push_event(UiEvent::PickPreset),
+                        ID_COMBO_TOAST_POS => push_event(UiEvent::PickToastPos),
                         ID_BTN_PICK => push_event(UiEvent::PickSource),
                         ID_BTN_TOGGLE => push_event(UiEvent::TogglePause),
                         ID_BTN_SAVE => push_event(UiEvent::SaveConfig),
@@ -785,15 +823,31 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                             t.muted,
                             p.font_small,
                         );
+
+                        // Rounded input wells behind every borderless EDIT control (zero square edges).
+                        for (wx, wy, ww, wh) in [
+                            (412, 117, 134, 28), // Duración
+                            (134, 154, 130, 28), // Bitrate
+                            (412, 154, 134, 28), // GOP
+                            (134, 241, 196, 28), // Combinación
+                            (100, 413, 270, 28), // Carpeta
+                            (158, 469, 52, 28),  // Duración aviso
+                        ] {
+                            draw_round_card(hdc, wx, wy, ww, wh, t.input, t.border);
+                        }
                     } else {
                         // Library tab: left list card + right preview/actions card
                         draw_round_card(hdc, 20, 86, 320, 480, t.card, t.border);
                         draw_label(hdc, "CLIPS LOCALES", 36, 96, 140, 18, t.muted, p.font_small);
+                        draw_round_card(hdc, 30, 120, 300, 434, t.input, t.border);
 
                         draw_round_card(hdc, 352, 86, 212, 480, t.card, t.border);
                         draw_label(hdc, "VISTA PREVIA", 368, 96, 140, 18, t.muted, p.font_small);
 
-                        // Preview rectangle
+                        // Rounded preview frame + clipped thumbnail
+                        draw_round_card(
+                            hdc, PREVIEW_X, PREVIEW_Y, PREVIEW_W, PREVIEW_H, t.input, t.border,
+                        );
                         let pr = RECT {
                             left: PREVIEW_X,
                             top: PREVIEW_Y,
@@ -804,6 +858,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                             && thumb.bgra.len()
                                 == (thumb.width as usize) * (thumb.height as usize) * 4
                         {
+                            let rgn = CreateRoundRectRgn(
+                                PREVIEW_X,
+                                PREVIEW_Y,
+                                PREVIEW_X + PREVIEW_W + 1,
+                                PREVIEW_Y + PREVIEW_H + 1,
+                                12,
+                                12,
+                            );
+                            SelectClipRgn(hdc, Some(rgn));
                             let bmi = BITMAPINFO {
                                 bmiHeader: BITMAPINFOHEADER {
                                     biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -811,7 +874,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                                     biHeight: -(thumb.height as i32),
                                     biPlanes: 1,
                                     biBitCount: 32,
-                                    biCompression: BI_RGB.0,
+                                    biCompression: windows::Win32::Graphics::Gdi::BI_RGB.0,
                                     ..Default::default()
                                 },
                                 ..Default::default()
@@ -831,10 +894,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                                 DIB_RGB_COLORS,
                                 SRCCOPY,
                             );
+                            SelectClipRgn(hdc, None);
+                            let _ = DeleteObject(rgn.into());
                         } else {
-                            let slot_br = CreateSolidBrush(t.input);
-                            FillRect(hdc, &pr, slot_br);
-                            let _ = DeleteObject(slot_br.into());
                             let mut label: Vec<u16> = "Sin portada".encode_utf16().collect();
                             let mut tr = pr;
                             let old_font = SelectObject(hdc, p.font_body.into());
@@ -878,6 +940,7 @@ struct Controls {
     chk_toast: HWND,
     edit_toast_sec: HWND,
     combo_toast_pos: HWND,
+    btn_pick: HWND,
     btn_toggle: HWND,
     lib_summary: HWND,
     lib_list: HWND,
@@ -915,17 +978,6 @@ impl Controls {
         let v = if checked { BST_CHECKED } else { BST_UNCHECKED };
         // SAFETY: built-in Win32 checkbox control message.
         let _ = unsafe { SendMessageW(hwnd, BM_SETCHECK, Some(WPARAM(v)), Some(LPARAM(0))) };
-    }
-
-    fn combo_index(hwnd: HWND) -> usize {
-        // SAFETY: built-in Win32 combobox control message.
-        let idx = unsafe { SendMessageW(hwnd, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 };
-        idx.max(0) as usize
-    }
-
-    fn set_combo_index(hwnd: HWND, idx: usize) {
-        // SAFETY: built-in Win32 combobox control message.
-        let _ = unsafe { SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(idx)), Some(LPARAM(0))) };
     }
 
     fn list_selected(&self) -> Option<usize> {
@@ -966,7 +1018,7 @@ impl Controls {
     }
 
     fn load_from(&self, cfg: &AppConfig) {
-        Self::set_combo_index(self.combo_preset, cfg.preset.index());
+        Self::set_text(self.combo_preset, cfg.preset.as_str());
         Self::set_text(self.edit_duration, &cfg.clip_seconds.to_string());
         Self::set_text(self.edit_bitrate, &cfg.bitrate_mbps.to_string());
         Self::set_text(self.edit_gop, &cfg.gop_seconds.to_string());
@@ -977,24 +1029,29 @@ impl Controls {
         Self::set_checked(self.chk_sound, cfg.sound_enabled);
         Self::set_checked(self.chk_toast, cfg.toast_enabled);
         Self::set_text(self.edit_toast_sec, &cfg.toast_seconds.to_string());
-        Self::set_combo_index(self.combo_toast_pos, cfg.toast_position.index());
+        Self::set_text(self.combo_toast_pos, cfg.toast_position.label_es());
+        // SAFETY: force owner-drawn rounded pills to repaint new labels.
+        unsafe {
+            let _ = InvalidateRect(Some(self.combo_preset), None, true);
+            let _ = InvalidateRect(Some(self.combo_toast_pos), None, true);
+        }
     }
 
-    fn read_config(&self) -> Result<AppConfig> {
+    fn read_config(
+        &self,
+        selected_preset: VideoPreset,
+        selected_pos: ToastPosition,
+    ) -> Result<AppConfig> {
         let parse_num = |hwnd: HWND, label: &str| -> Result<u32> {
             Self::get_text(hwnd)
                 .trim()
                 .parse::<u32>()
                 .map_err(|_| crate::fail(&format!("{label}: introduce un número entero positivo")))
         };
-        let preset = VideoPreset::from_index(Self::combo_index(self.combo_preset))
-            .ok_or_else(|| crate::fail("Preset no válido"))?;
-        let toast_position = ToastPosition::from_index(Self::combo_index(self.combo_toast_pos))
-            .ok_or_else(|| crate::fail("Posición de aviso no válida"))?;
         let hotkey =
             Hotkey::parse(&Self::get_text(self.edit_hotkey)).map_err(|m| crate::fail(&m))?;
         let cfg = AppConfig {
-            preset,
+            preset: selected_preset,
             bitrate_mbps: parse_num(self.edit_bitrate, "Bitrate")?,
             gop_seconds: parse_num(self.edit_gop, "Intervalo GOP")?,
             clip_seconds: parse_num(self.edit_duration, "Duración de clip")?,
@@ -1005,7 +1062,7 @@ impl Controls {
             sound_enabled: Self::is_checked(self.chk_sound),
             toast_enabled: Self::is_checked(self.chk_toast),
             toast_seconds: parse_num(self.edit_toast_sec, "Duración de aviso")?,
-            toast_position,
+            toast_position: selected_pos,
         };
         cfg.validate().map_err(|m| crate::fail(&m))?;
         Ok(cfg)
@@ -1062,21 +1119,6 @@ fn make_child(
         );
     }
     Ok(child)
-}
-
-fn add_combo_items(hwnd: HWND, items: &[&str]) {
-    for item in items {
-        let wide = HSTRING::from(*item);
-        // SAFETY: built-in Win32 combobox add string with NUL-terminated buffer.
-        unsafe {
-            let _ = SendMessageW(
-                hwnd,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(wide.as_ptr() as isize)),
-            );
-        }
-    }
 }
 
 fn center_position(w: i32, h: i32) -> (i32, i32) {
@@ -1240,18 +1282,17 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
     )?;
     let combo_preset = make_child(
         hwnd,
-        w!("COMBOBOX"),
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0),
+        w!("BUTTON"),
+        "1080p60",
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         122,
-        119,
+        117,
         142,
-        140,
+        28,
         ID_COMBO_PRESET,
         font_body,
     )?;
-    add_combo_items(combo_preset, &["720p30", "720p60", "1080p30", "1080p60"]);
 
     let l_dur = make_child(
         hwnd,
@@ -1271,11 +1312,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         w!("EDIT"),
         "30",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
-        WS_EX_CLIENTEDGE,
-        412,
-        119,
-        134,
-        24,
+        WINDOW_EX_STYLE(0),
+        420,
+        121,
+        118,
+        20,
         ID_EDIT_DURATION,
         font_body,
     )?;
@@ -1298,11 +1339,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         w!("EDIT"),
         "15",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
-        WS_EX_CLIENTEDGE,
-        134,
-        156,
-        130,
-        24,
+        WINDOW_EX_STYLE(0),
+        142,
+        158,
+        114,
+        20,
         ID_EDIT_BITRATE,
         font_body,
     )?;
@@ -1325,11 +1366,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         w!("EDIT"),
         "2",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
-        WS_EX_CLIENTEDGE,
-        412,
-        156,
-        134,
-        24,
+        WINDOW_EX_STYLE(0),
+        420,
+        158,
+        118,
+        20,
         ID_EDIT_GOP,
         font_body,
     )?;
@@ -1352,11 +1393,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         w!("EDIT"),
         "Ctrl+Alt+F8",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
-        WS_EX_CLIENTEDGE,
-        134,
-        243,
-        196,
-        24,
+        WINDOW_EX_STYLE(0),
+        142,
+        245,
+        180,
+        20,
         ID_EDIT_HOTKEY,
         font_body,
     )?;
@@ -1419,11 +1460,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         w!("EDIT"),
         "clips",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
-        WS_EX_CLIENTEDGE,
-        100,
-        415,
-        270,
-        24,
+        WINDOW_EX_STYLE(0),
+        108,
+        417,
+        254,
+        20,
         ID_EDIT_CLIPS_DIR,
         font_body,
     )?;
@@ -1499,11 +1540,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         w!("EDIT"),
         "3",
         WINDOW_STYLE(ES_AUTOHSCROLL as u32 | WS_TABSTOP.0),
-        WS_EX_CLIENTEDGE,
-        158,
-        471,
-        52,
-        24,
+        WINDOW_EX_STYLE(0),
+        166,
+        473,
+        36,
+        20,
         ID_EDIT_TOAST_SEC,
         font_body,
     )?;
@@ -1522,26 +1563,17 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
     )?;
     let combo_toast_pos = make_child(
         hwnd,
-        w!("COMBOBOX"),
-        "",
-        WINDOW_STYLE(CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | WS_TABSTOP.0),
+        w!("BUTTON"),
+        ToastPosition::BottomRight.label_es(),
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         310,
-        471,
+        469,
         236,
-        140,
+        28,
         ID_COMBO_TOAST_POS,
         font_body,
     )?;
-    add_combo_items(
-        combo_toast_pos,
-        &[
-            ToastPosition::BottomRight.label_es(),
-            ToastPosition::BottomLeft.label_es(),
-            ToastPosition::TopRight.label_es(),
-            ToastPosition::TopLeft.label_es(),
-        ],
-    );
 
     let lbl_feedback = make_child(
         hwnd,
@@ -1560,7 +1592,7 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
     let btn_pick = make_child(
         hwnd,
         w!("BUTTON"),
-        "Elegir fuente",
+        "Elegir fuente ▾",
         WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         20,
@@ -1660,11 +1692,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         w!("LISTBOX"),
         "",
         WINDOW_STYLE((LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32 | WS_VSCROLL.0 | WS_TABSTOP.0),
-        WS_EX_CLIENTEDGE,
-        32,
-        122,
-        296,
-        430,
+        WINDOW_EX_STYLE(0),
+        36,
+        126,
+        288,
+        422,
         ID_LIB_LIST,
         font_body,
     )?;
@@ -1780,6 +1812,7 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         chk_toast,
         edit_toast_sec,
         combo_toast_pos,
+        btn_pick,
         btn_toggle,
         lib_summary,
         lib_list,
@@ -2218,6 +2251,27 @@ pub fn run(start_hidden: bool, initial_tab: InitialTab) -> Result<()> {
     let mut last_save: Option<Instant> = None;
     let mut current_tab = initial_tab;
     let mut clips: Vec<LocalClip> = Vec::new();
+    let mut selected_preset = cfg.preset;
+    let mut selected_toast_pos = cfg.toast_position;
+    let dropdown_colors = PAINT
+        .with(|cell| {
+            cell.borrow().as_ref().map(|p| DropdownColors {
+                bg: p.theme.card,
+                border: p.theme.border,
+                hover: p.theme.btn_secondary_pressed,
+                accent: p.theme.accent,
+                text: p.theme.text,
+                muted: p.theme.muted,
+            })
+        })
+        .unwrap_or(DropdownColors {
+            bg: colorref(30, 34, 43),
+            border: colorref(47, 53, 66),
+            hover: colorref(52, 59, 74),
+            accent: colorref(79, 125, 255),
+            text: colorref(241, 243, 248),
+            muted: colorref(155, 163, 180),
+        });
 
     if initial_tab == InitialTab::Library {
         reload_library(&controls, &mut clips, &cfg);
@@ -2416,11 +2470,108 @@ pub fn run(start_hidden: bool, initial_tab: InitialTab) -> Result<()> {
                         }
                     }
                 }
+                UiEvent::PickPreset => {
+                    let items: Vec<DropdownItem> = VideoPreset::ALL
+                        .iter()
+                        .map(|preset| DropdownItem {
+                            label: preset.as_str().to_owned(),
+                            badge: None,
+                            selected: *preset == selected_preset,
+                        })
+                        .collect();
+                    if let Some(idx) = show_dropdown(
+                        controls.hwnd,
+                        controls.combo_preset,
+                        items,
+                        dropdown_colors,
+                        142,
+                    ) && let Some(p) = VideoPreset::from_index(idx)
+                    {
+                        selected_preset = p;
+                        Controls::set_text(controls.combo_preset, p.as_str());
+                        unsafe {
+                            let _ = InvalidateRect(Some(controls.combo_preset), None, true);
+                        }
+                    }
+                }
+                UiEvent::PickToastPos => {
+                    let items: Vec<DropdownItem> = ToastPosition::ALL
+                        .iter()
+                        .map(|pos| DropdownItem {
+                            label: pos.label_es().to_owned(),
+                            badge: None,
+                            selected: *pos == selected_toast_pos,
+                        })
+                        .collect();
+                    if let Some(idx) = show_dropdown(
+                        controls.hwnd,
+                        controls.combo_toast_pos,
+                        items,
+                        dropdown_colors,
+                        236,
+                    ) && let Some(pos) = ToastPosition::from_index(idx)
+                    {
+                        selected_toast_pos = pos;
+                        Controls::set_text(controls.combo_toast_pos, pos.label_es());
+                        unsafe {
+                            let _ = InvalidateRect(Some(controls.combo_toast_pos), None, true);
+                        }
+                    }
+                }
                 UiEvent::PickSource => {
-                    let picked = match pick_item(controls.hwnd) {
+                    enum Choice {
+                        Monitor(u64),
+                        Window(u64),
+                        SystemPicker,
+                    }
+                    let mut choices: Vec<Choice> = Vec::new();
+                    let mut items: Vec<DropdownItem> = Vec::new();
+                    for mon in session::list_monitors() {
+                        items.push(DropdownItem {
+                            label: mon.label,
+                            badge: Some("Pantalla".to_owned()),
+                            selected: false,
+                        });
+                        choices.push(Choice::Monitor(mon.id));
+                    }
+                    if let Ok(windows) = session::list_windows() {
+                        for win in windows {
+                            items.push(DropdownItem {
+                                label: win.title,
+                                badge: Some(win.exe_name.unwrap_or_else(|| "Ventana".to_owned())),
+                                selected: false,
+                            });
+                            choices.push(Choice::Window(win.id));
+                        }
+                    }
+                    items.push(DropdownItem {
+                        label: "Abrir selector clásico de Windows...".to_owned(),
+                        badge: Some("Sistema".to_owned()),
+                        selected: false,
+                    });
+                    choices.push(Choice::SystemPicker);
+
+                    let Some(idx) = show_dropdown(
+                        controls.hwnd,
+                        controls.btn_pick,
+                        items,
+                        dropdown_colors,
+                        360,
+                    ) else {
+                        continue;
+                    };
+                    let picked = match choices.get(idx) {
+                        Some(Choice::Monitor(id)) => {
+                            session::create_item_for_monitor(*id).map(Some)
+                        }
+                        Some(Choice::Window(id)) => session::create_item_for_window(*id).map(Some),
+                        Some(Choice::SystemPicker) => pick_item(controls.hwnd),
+                        None => Ok(None),
+                    };
+                    let picked = match picked {
                         Ok(item) => item,
                         Err(e) => {
-                            controls.feedback(&format!("Error en selector: {e}"));
+                            controls.feedback(&format!("Error al abrir fuente: {e}"));
                             None
                         }
                     };
@@ -2526,7 +2677,7 @@ pub fn run(start_hidden: bool, initial_tab: InitialTab) -> Result<()> {
                     }
                 }
                 UiEvent::SaveConfig => {
-                    let next_cfg = match controls.read_config() {
+                    let next_cfg = match controls.read_config(selected_preset, selected_toast_pos) {
                         Ok(c) => c,
                         Err(e) => {
                             controls.feedback(&format!("{e}"));
