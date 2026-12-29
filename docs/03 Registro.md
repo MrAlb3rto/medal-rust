@@ -221,5 +221,23 @@
   - `.\target\debug\clipapp.exe --toast-test error`: `EXIT=0`, `miniatura=false`.
 - Pendiente: cerrar PID `13356`, recompilar `release` y validar en partida real.
 
+## 29/12/2026 — Sesión 14 · Antigravity · main · Fase 09 Biblioteca de clips
+
+- Alberto confirmó que Fase 08 funciona muy bien. `main` sincronizado con `origin/main` en `11632a2`.
+- Archivos creados/modificados:
+  - `crates/clip-core/src/library.rs` (nuevo) y `crates/clip-core/src/lib.rs`: `ClipEntry`, `is_published_mp4()`, `sort_newest_first()`, `format_bytes()`, `format_entry_row()`, `format_library_summary()` y 3 tests.
+  - `apps/clipapp/src/library.rs` (nuevo): `list_clips()` (máx. 500), `open_clip()`, `reveal_clip()`, `delete_clip_guarded()`, `print_clips()` y 1 test de seguridad.
+  - `apps/clipapp/src/library_ui.rs` (nuevo): ventana Win32 bajo demanda (`596×408`, claro/oscuro DWM, miniatura real solo del clip seleccionado, confirmación `No` por defecto, refresco automático al guardar).
+  - `apps/clipapp/src/ui.rs` y `apps/clipapp/src/main.rs`: botón **Biblioteca**, menú en bandeja, `--library` y `--clips`.
+  - Docs actualizados: `00 Inicio`, `01 Estado`, `02 Roadmap`, `03 Registro`, `Fase 08` y nueva ficha `10 Fases/Fase 09 - Biblioteca de Clips.md`.
+- Cero dependencias externas y cero features nuevas en `Cargo.toml`.
+- Resultados reales:
+  - `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --locked --offline`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`: OK (0 avisos).
+  - `cargo test --workspace --locked --offline`: **50/50 OK** (`28` en `clip-core`, `22` en `clipapp`).
+  - `cargo build --release --locked --offline`: OK (**`1 056 768` bytes**).
+  - `--clips`: `EXIT=0`, **68 clips · 757,6 MiB**.
+  - Smoke `--library`: `PrivateMiB=6,94`, `WorkingSetMiB=27,58`, `Handles=403`, cierre limpio `HasExited=true`.
+- Pendiente: validación manual interactiva antes de pasar a Fase 10 (Rendimiento y compatibilidad).
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

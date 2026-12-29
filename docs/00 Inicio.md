@@ -29,7 +29,8 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[10 Fases/Fase 06 - Gestion de Sesion]]
 - [[10 Fases/Fase 07 - Bandeja y Configuracion]]
 - [[10 Fases/Fase 08 - Confirmacion y Preview]]
+- [[10 Fases/Fase 09 - Biblioteca de Clips]]
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-Cerrar la instancia actual desde bandeja → **Salir**, compilar `release` y probar aviso + miniatura real + sonido en `--ui` según [[10 Fases/Fase 08 - Confirmacion y Preview]].
+Probar `--clips`, `--library` y el botón **Biblioteca** en `--ui` según [[10 Fases/Fase 09 - Biblioteca de Clips]].

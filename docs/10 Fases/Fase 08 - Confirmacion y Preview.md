@@ -1,6 +1,6 @@
 # Fase 08 — Confirmación y preview
 
-29/12/2026 · Implementación y verificación automática/debug completadas (`46/46` tests, `--toast-test ok` con **`miniatura=true`** y `--toast-test error`). **Pendiente recompilar `target\release\clipapp.exe` (el proceso `clipapp.exe --ui` PID `13356` de la prueba previa sigue abierto y no se cerró) y probar en partida real.**
+29/12/2026 · Implementación, verificación automática, `release` compilado y **validación real confirmada por Alberto**.
 
 ## Por qué no saltaba antes en Fase 07
 
@@ -53,5 +53,5 @@ cargo build --release --locked --offline
 
 ## Pendiente antes de cerrar Fase 08
 
-- [ ] Recompilar `target\release\clipapp.exe` tras cerrar PID `13356`.
-- [ ] Confirmar en partida real (con juego en borderless/fullscreen) que se oye el aviso y salta la tarjeta con miniatura real; documentar si pantalla completa exclusiva oculta el toast y valorar notificación toast de Windows (`ToastNotificationManager`) como alternativa.
+- [x] Recompilar `target\release\clipapp.exe` tras cerrar PID `13356`. (Compilado correctamente.)
+- [x] Confirmar en partida real (con juego en borderless/fullscreen) que se oye el aviso y salta la tarjeta con miniatura real; documentar si pantalla completa exclusiva oculta el toast y valorar notificación toast de Windows (`ToastNotificationManager`) como alternativa. (Confirmado por Alberto.)

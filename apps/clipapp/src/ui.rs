@@ -66,6 +66,7 @@ const ID_CHK_SYS_AUDIO: u16 = 106;
 const ID_CHK_MIC: u16 = 107;
 const ID_EDIT_CLIPS_DIR: u16 = 108;
 const ID_BTN_OPEN_DIR: u16 = 109;
+const ID_BTN_LIBRARY: u16 = 114;
 const ID_CHK_SOUND: u16 = 110;
 const ID_CHK_TOAST: u16 = 111;
 const ID_EDIT_TOAST_SEC: u16 = 112;
@@ -82,6 +83,7 @@ const MENU_PICK: usize = 302;
 const MENU_TOGGLE: usize = 303;
 const MENU_SAVE_CLIP: usize = 304;
 const MENU_OPEN_DIR: usize = 305;
+const MENU_LIBRARY: usize = 307;
 const MENU_EXIT: usize = 306;
 
 // Win32 combo/button messages
@@ -102,6 +104,7 @@ enum UiEvent {
     SaveClip,
     SaveConfig,
     OpenClipsDir,
+    OpenLibrary,
     TrayMenu,
     SourceClosed,
     ExportDone,
@@ -277,6 +280,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                         ID_BTN_SAVE => push_event(UiEvent::SaveConfig),
                         ID_BTN_HIDE => push_event(UiEvent::HideWindow),
                         ID_BTN_OPEN_DIR => push_event(UiEvent::OpenClipsDir),
+                        ID_BTN_LIBRARY => push_event(UiEvent::OpenLibrary),
                         _ => (),
                     }
                 }
@@ -847,9 +851,22 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         WS_EX_CLIENTEDGE,
         102,
         390,
-        238,
+        164,
         24,
         ID_EDIT_CLIPS_DIR,
+        fb,
+    )?;
+    make_child(
+        hwnd,
+        w!("BUTTON"),
+        "Biblioteca",
+        WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
+        WINDOW_EX_STYLE(0),
+        274,
+        389,
+        82,
+        26,
+        ID_BTN_LIBRARY,
         fb,
     )?;
     make_child(
@@ -858,9 +875,9 @@ fn create_ui_window(start_hidden: bool) -> Result<(Controls, FontGuard, FontGuar
         "Abrir carpeta",
         WINDOW_STYLE(BS_PUSHBUTTON as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        350,
+        362,
         389,
-        108,
+        96,
         26,
         ID_BTN_OPEN_DIR,
         fb,
@@ -1144,6 +1161,7 @@ impl AppTray {
                 MF_STRING | MF_GRAYED
             };
             let _ = AppendMenuW(menu, save_flags, MENU_SAVE_CLIP, w!("Guardar clip ahora"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_LIBRARY, w!("Biblioteca de clips"));
             let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_DIR, w!("Abrir carpeta de clips"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Salir"));
@@ -1167,6 +1185,7 @@ impl AppTray {
                 MENU_PICK => push_event(UiEvent::PickSource),
                 MENU_TOGGLE => push_event(UiEvent::TogglePause),
                 MENU_SAVE_CLIP => push_event(UiEvent::SaveClip),
+                MENU_LIBRARY => push_event(UiEvent::OpenLibrary),
                 MENU_OPEN_DIR => push_event(UiEvent::OpenClipsDir),
                 MENU_EXIT => push_event(UiEvent::ExitApp),
                 _ => (),
@@ -1404,6 +1423,7 @@ pub fn run(start_hidden: bool) -> Result<()> {
                             duration_secs: cfg.toast_seconds,
                         });
                     }
+                    crate::library_ui::refresh_if_open(config::resolve_clips_dir(&cfg.clips_dir));
                 }
                 Err(e) => {
                     let err_text = e.to_string();
@@ -1465,6 +1485,12 @@ pub fn run(start_hidden: bool) -> Result<()> {
                 UiEvent::OpenClipsDir => {
                     let dir = config::resolve_clips_dir(&cfg.clips_dir);
                     if let Err(e) = config::open_folder(&dir) {
+                        controls.feedback(&format!("{e}"));
+                    }
+                }
+                UiEvent::OpenLibrary => {
+                    let dir = config::resolve_clips_dir(&cfg.clips_dir);
+                    if let Err(e) = crate::library_ui::open_or_focus(dir, false) {
                         controls.feedback(&format!("{e}"));
                     }
                 }
@@ -1670,6 +1696,7 @@ pub fn run(start_hidden: bool) -> Result<()> {
                 UiEvent::ExitApp => {
                     set_status_timer(controls.hwnd, false);
                     wake.clear();
+                    crate::library_ui::close_if_open();
                     if let Some(old) = live.take() {
                         old.stop();
                     }

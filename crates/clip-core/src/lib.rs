@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod config;
 pub mod hotkey;
+pub mod library;
 pub mod replay;
 pub mod session;
 pub mod toast;
