@@ -2,26 +2,34 @@
 
 ## Referencia local · 29/12/2026
 
-Windows 11 Pro x64 26H2, compilación 26300.10251. AMD Ryzen 5 5600X (6 núcleos, 12 hilos), dos módulos con 32 GiB instalados en total. NVIDIA GeForce RTX 3060, 12 288 MiB de VRAM, controlador 621.47 (32.0.16.2147). CIM informó 1920 × 1080 y 179 Hz. Se consultaron CIM, registro de Windows y nvidia-smi. La ventana de prueba es menor que la pantalla.
+Windows 11 Pro x64 26H2, compilación 26300.10251. AMD Ryzen 5 5600X (6 núcleos, 12 hilos), dos módulos con 32 GiB instalados en total. NVIDIA GeForce RTX 3060, 12 288 MiB de VRAM, controlador 621.47 (32.0.16.2147). **Dos monitores** `\\.\DISPLAY1` (primario) y `\\.\DISPLAY2`, ambos `1920 × 1080 @ 180 Hz` según `EnumDisplaySettings` (CIM redondeó a 179 Hz). `QueryPerformanceFrequency` = `10 000 000 Hz`. `DwmGetCompositionTimingInfo` (`cbSize=292`, `hr=0`) devolvió `rateRefresh=10000000/55555 (180,002 Hz)` y `qpcRefreshPeriod=55555 (5,5555 ms)`. La ventana de prueba es menor que la pantalla.
 
-### Autoprueba WGC con fuente propia
+### Causa demostrada del desfase de timestamps (`QPC - PTS`)
 
-Build release de 318 976 bytes, Rust 1.101.0. Ejecutar `cargo build --release --locked` y `.\scripts\measure-gpu.ps1` en PowerShell 7 (probado en 7.7.0). Este script inicia `clipapp.exe --self-test` y muestrea contadores Windows del PID. Sin PowerShell 7 o sin contadores GPU se puede ejecutar solo el binario. El texto de la ventana cambia con temporizador de 33 ms. No se fuerza una tasa de entrega.
+En las ejecuciones anteriores se observaron valores medios de `QPC - PTS` negativos (`−2,527 ms`, `−2,702 ms`, `−1,362 ms`) y `adelantados` altos. Al medir `DwmGetCompositionTimingInfo`, `qpcVBlank` y `qpcCompose` aparecen por delante del QPC actual (`+4,867 ms` en la lectura puntual). En ejecución real con `metrics.rs` ampliado, **todos los valores mínimos y máximos de `dPTS_ms` fueron múltiplos exactos de `5,5555 ms` (`1/180 Hz`)**: `16,67`, `50,00`, `55,56`, `61,11` y `66,67 ms`, y el valor mínimo de `QPC - PTS` fue `−4,80 ms` (dentro de 1 VBlank de `5,5555 ms`). **Conclusión:** `Direct3D11CaptureFrame.SystemRelativeTime` es el timestamp QPC de presentación/composición programado por DWM para el VBlank objetivo; no es un error de conversión ni deriva de reloj.
 
-Última lectura activa de cada sesión en la pasada de las 13:07, hora local. Se incluyen creación del dispositivo, ventana de prueba, bandeja y consola. El reinicio excluye el intervalo de pausa.
+### Comparativa antes y después de la auditoría · Autoprueba WGC con fuente propia
 
-| Sesión | Tiempo | Tamaño WGC | Frames válidos | FPS recibidos | Descartes propios | CPU proceso | Privada / WS (MiB) | Aviso a lectura media / máx. (ms) |
-|---|---:|---|---:|---:|---:|---:|---:|---:|
-| Inicial | 4,98 s | 626×353 → 786×443 | 119 | 23,87 | 1 | 0,60 % | 52,77 / 52,22 | 0,012 / 0,017 |
-| Reanudada | 3,01 s | 786×443 | 76 | 25,27 | 0 | 0,65 % | 52,96 / 53,27 | 0,013 / 0,039 |
+| Versión | Binario (bytes) | Sesión | Tiempo | Frames | FPS | Descartes | CPU acum. (inst.) | Privada / WS (MiB) | Handles | Aviso→lectura media / máx. (ms) | `QPC-PTS_ms` | `dPTS_ms` |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| **Antes** (`ae18adc`, 13:07) | 318 976 | Inicial | 4,98 s | 119 | 23,87 | 1 | 0,60 % | 52,77 / 52,22 | n/m | 0,012 / 0,017 | −2,527 | n/m |
+| **Antes** (`ae18adc`, 13:07) | 318 976 | Reanudada | 3,01 s | 76 | 25,27 | 0 | 0,65 % | 52,96 / 53,27 | n/m | 0,013 / 0,039 | −2,702 | n/m |
+| **Antes** (`ae18adc`, 13:17) | 318 976 | Inicial | 4,97 s | 157 | 31,62 | 1 | 0,71 % | 52,26 / 48,39 | n/m | 0,014 / 0,079 | −1,362 | n/m |
+| **Antes** (`ae18adc`, 13:17) | 318 976 | Reanudada | 3,01 s | 109 | 36,16 | 0 | 0,78 % | 52,91 / 49,70 | n/m | 0,015 / 0,248 | −1,276 | n/m |
+| **Después** (`measure-gpu.ps1`) | 324 608 | Inicial | 4,96 s | 133 | 26,83 | 1 | 0,58 % (0,00 %) | 52,43 / 48,32 | 421 | 0,013 / 0,036 | 0,047 [−4,10..8,77] | 34,72 [16,66..66,66] |
+| **Después** (`measure-gpu.ps1`) | 324 608 | Reanudada | 3,00 s | 91 | 30,33 | 0 | 0,69 % (0,00 %) | 52,65 / 49,29 | 421 | 0,015 / 0,111 | 0,171 [−4,51..5,35] | 29,94 [16,67..55,56] |
+| **Después** (repetición 1) | 324 608 | Reanudada | 3,00 s | 89 | 29,66 | 0 | 0,69 % (0,00 %) | 53,52 / 49,56 | 421 | 0,012 / 0,023 | −2,333 [−4,44..2,63] | 31,06 [16,67..55,55] |
+| **Después** (repetición 2) | 324 608 | Inicial | 4,96 s | 140 | 28,20 | 1 | 0,66 % (0,00 %) | 51,63 / 48,44 | 421 | 0,014 / 0,196 | −2,639 [−4,80..4,59] | 33,25 [16,67..66,67] |
+| **Después** (repetición 2) | 324 608 | Reanudada | 3,00 s | 72 | 24,01 | 0 | 0,78 % (0,13 %) | 53,08 / 49,49 | 421 | 0,013 / 0,044 | −1,592 [−4,61..3,33] | 38,50 [16,67..61,11] |
+| **Después** (repetición 3) | 324 608 | Inicial | 4,97 s | 117 | 23,56 | 1 | 0,52 % (0,00 %) | 51,25 / 48,47 | 421 | 0,012 / 0,028 | −1,391 [−4,51..3,49] | 39,80 [16,67..55,56] |
 
-- Se obtuvo `PASS` tras pausa, reinicio y cierre. Sin retrocesos de PTS observados. El descarte fue la transición de tamaño. No se infieren pérdidas internas de WGC a partir de avisos agrupados ni de los Hz del monitor.
-- FPS y CPU son acumulados desde el inicio de cada sesión. La CPU se calcula con tiempos kernel + usuario divididos por tiempo de pared y 12 procesadores lógicos. En la primera lectura a 0,96 s fue 2,84 %. Privada es PrivateUsage y WS es WorkingSetSize, lecturas puntuales que no se suman.
-- Latencia local entre callback FrameArrived y primera extracción exitosa por aviso, 120 y 76 muestras. No mide la ruta pantalla a vídeo. El desfase medio QPC de lectura menos SystemRelativeTime fue −2,527 y −2,702 ms. Hubo 117 y 75 PTS adelantados. Conservar su signo evita sesgar la muestra. La causa del adelanto queda sin determinar.
-- Get-Counter, tres muestras separadas por aproximadamente 1 s. Memoria GPU dedicada 9,86 / 11,67 / 11,67 MiB y compartida 0,86 MiB en las tres. Los motores atribuidos al PID marcaron 0,0000 %. La resolución y atribución por proceso impiden deducir coste total de GPU, compositor o copias internas.
-- En otra pasada se invalidó una muestra de Get-Counter aunque el binario terminó con PASS. El script ahora avisa y excluye contadores inválidos, y falla si faltan lecturas válidas de motor o memoria. La última ejecución dio tres muestras sin avisos. Los nombres de contador pueden variar entre instalaciones.
+- En **todas** las pasadas posteriores: `PASS`, `fmt_err=0`, `resets=0`, `spur=0`, `retrocesos=0`, `handles=421` constantes y `tex` igual al tamaño de contenido (`626×353` → `786×443`). El único descarte corresponde a la transición de tamaño.
+- `measure-gpu.ps1` (ejecutado en Windows PowerShell 5.1 tras corregir `[double]::IsFinite`) registró 3 muestras separadas por ~1 s:
+  - Captura activa (13:21:08.733 y 13:21:09.740): VRAM dedicada **11,67 MiB**, compartida **0,86 MiB**, motores atribuidos al PID **0,0000 %**.
+  - Durante pausa (13:21:10.743, tras `Pausa. Sesión liberada.`): VRAM dedicada bajó a **2,31 MiB** y compartida a **0,00 MiB**, confirmando liberación real del pool y superficies D3D11. Los contadores de motor marcaron estado `3221228486` (`PDH_INVALID_DATA`) por desaparición de instancias durante el teardown y fueron excluidos correctamente con advertencia.
+- La CPU instantánea tras la creación del dispositivo cayó a `0,00 %`–`0,13 %` (sobre 12 hilos lógicos). Privada `51,25–53,52 MiB`, WS `48,32–49,56 MiB`.
 
-Esta prueba corta acredita el funcionamiento del prototipo. Quedan sin medir impacto en juegos, FPS de referencia, captura a pantalla completa, HDR, asignaciones internas, fugas prolongadas y comportamiento en otros equipos.
+Esta prueba corta acredita el funcionamiento y limpieza básica del prototipo auditado. Quedan **sin medir** captura a `1920×1080 ≥60 FPS` con contenido dinámico, aplicaciones externas vía `--pick`, monitores completos, impacto en videojuegos, HDR, asignaciones internas del controlador, fugas durante ≥30 minutos y otros equipos.
 
 ## Objetivos para pruebas posteriores
 

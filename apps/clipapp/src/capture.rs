@@ -1,13 +1,21 @@
 //! WGC runs on a dedicated MTA. Only notifications and counters cross threads.
-use crate::Apartment;
+//!
+//! Phase 02 integration boundary:
+//!   Inside `inspect()`, `texture: ID3D11Texture2D` (BGRA8, verified via `GetDesc`)
+//!   is live together with `content_size: SizeInt32`, `pts_100ns: i64`, and the owning
+//!   `ID3D11Device`. A future hardware encoder / `ID3D11VideoProcessor` stage should
+//!   receive that texture before `frame.Close()`, enable
+//!   `ID3D11Multithread::SetMultithreadProtected(true)` when sharing the immediate
+//!   context, and keep any GPU work off the WGC `FrameArrived` callback.
+use crate::{Apartment, desktop::WakeOwner};
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use windows::{
     Foundation::TypedEventHandler,
@@ -20,7 +28,15 @@ use windows::{
     },
     Win32::{
         Foundation::{E_FAIL, HMODULE, S_OK},
-        Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, Dxgi::IDXGIDevice},
+        Graphics::{
+            Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+            Direct3D11::*,
+            Dxgi::{
+                Common::DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ERROR_DEVICE_HUNG,
+                DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+                DXGI_ERROR_DRIVER_INTERNAL_ERROR, IDXGIDevice,
+            },
+        },
         System::{
             Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
             WinRT::{
@@ -29,71 +45,118 @@ use windows::{
             },
         },
     },
-    core::{Error, Interface, Result},
+    core::{Error, HRESULT, Interface, Result},
 };
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const BUFFERS: i32 = 2;
+const MAX_DEVICE_RESETS: u64 = 3;
+const MINIMIZED_POLL: Duration = Duration::from_millis(250);
+const HEALTH_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Stats {
     pub size: SizeInt32,
+    pub tex_size: SizeInt32,
     pub frames: u64,
     pub frames_at_size: u64,
     pub discarded: u64,
     pub resizes: u64,
+    pub format_mismatches: u64,
+    pub device_resets: u64,
+    pub wake_spurious: u64,
     pub last_pts: Option<i64>,
     pub regressions: u64,
     pub latency_samples: u64,
-    latency_sum_ns: u128,
-    pub max_latency: Duration,
+    latency_sum_ticks: u128,
+    pub max_latency_ticks: u64,
     pub future_pts: u64,
     pub offset_sum: i128,
+    pub offset_min: Option<i64>,
+    pub offset_max: Option<i64>,
+    pub delta_pts_samples: u64,
+    delta_pts_sum: i128,
+    pub delta_pts_min: Option<i64>,
+    pub delta_pts_max: Option<i64>,
 }
 
 impl Stats {
-    fn record(&mut self, pts: i64, acquired: i64) {
+    fn record(&mut self, pts: i64, acquired_ticks: i64) {
         self.frames += 1;
         self.frames_at_size += 1;
-        if self.last_pts.replace(pts).is_some_and(|last| pts < last) {
-            self.regressions += 1;
+        if let Some(last) = self.last_pts.replace(pts) {
+            let delta = pts - last;
+            if delta < 0 {
+                self.regressions += 1;
+            } else {
+                self.delta_pts_samples += 1;
+                self.delta_pts_sum += i128::from(delta);
+                self.delta_pts_min = Some(self.delta_pts_min.map_or(delta, |m| m.min(delta)));
+                self.delta_pts_max = Some(self.delta_pts_max.map_or(delta, |m| m.max(delta)));
+            }
         }
-        self.offset_sum += i128::from(acquired) - i128::from(pts);
-        self.future_pts += u64::from(pts > acquired);
+        let offset = acquired_ticks - pts;
+        self.offset_sum += i128::from(offset);
+        self.offset_min = Some(self.offset_min.map_or(offset, |m| m.min(offset)));
+        self.offset_max = Some(self.offset_max.map_or(offset, |m| m.max(offset)));
+        self.future_pts += u64::from(pts > acquired_ticks);
     }
 
-    fn record_wake(&mut self, elapsed: Duration) {
-        self.latency_sum_ns += elapsed.as_nanos();
+    fn record_wake_ticks(&mut self, elapsed_ticks: u64) {
+        self.latency_sum_ticks += u128::from(elapsed_ticks);
         self.latency_samples += 1;
-        self.max_latency = self.max_latency.max(elapsed);
+        self.max_latency_ticks = self.max_latency_ticks.max(elapsed_ticks);
     }
 
-    pub fn mean_ms(self) -> Option<f64> {
+    pub fn mean_wake_ms(self) -> Option<f64> {
         if self.latency_samples == 0 {
             return None;
         }
-        Some(self.latency_sum_ns as f64 / self.latency_samples as f64 / 1_000_000.0)
+        Some(self.latency_sum_ticks as f64 / self.latency_samples as f64 / 10_000.0)
+    }
+
+    pub fn max_wake_ms(self) -> f64 {
+        self.max_latency_ticks as f64 / 10_000.0
+    }
+
+    pub fn mean_delta_pts_ms(self) -> Option<f64> {
+        if self.delta_pts_samples == 0 {
+            return None;
+        }
+        Some(self.delta_pts_sum as f64 / self.delta_pts_samples as f64 / 10_000.0)
     }
 }
+
+type WakeSlot = Arc<Mutex<Option<SyncSender<()>>>>;
 
 // Track closure across pauses, even when there is no session or frame pool.
 pub struct Source {
     item: GraphicsCaptureItem,
     closed: Arc<AtomicBool>,
+    worker_wake: WakeSlot,
     token: i64,
 }
 
 impl Source {
-    pub fn new(item: GraphicsCaptureItem) -> Result<Self> {
+    pub fn new(item: GraphicsCaptureItem, owner_wake: WakeOwner) -> Result<Self> {
         let closed = Arc::new(AtomicBool::new(false));
+        let worker_wake: WakeSlot = Arc::new(Mutex::new(None));
         let flag = closed.clone();
+        let wake_slot = worker_wake.clone();
         let token = item.Closed(&TypedEventHandler::new(move |_, _| {
             flag.store(true, Ordering::Release);
+            if let Ok(guard) = wake_slot.lock()
+                && let Some(tx) = guard.as_ref()
+            {
+                let _ = tx.try_send(());
+            }
+            owner_wake.notify_closed();
             Ok(())
         }))?;
         Ok(Self {
             item,
             closed,
+            worker_wake,
             token,
         })
     }
@@ -105,6 +168,9 @@ impl Source {
 
 impl Drop for Source {
     fn drop(&mut self) {
+        if let Ok(mut guard) = self.worker_wake.lock() {
+            *guard = None;
+        }
         if let Err(e) = self.item.RemoveClosed(self.token) {
             eprintln!("RemoveClosed: {e}");
         }
@@ -125,11 +191,25 @@ impl Shared {
             *snapshot = stats;
         }
     }
+
+    fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire)
+    }
+}
+
+struct WorkerWakeGuard(WakeSlot);
+
+impl Drop for WorkerWakeGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.0.lock() {
+            *guard = None;
+        }
+    }
 }
 
 pub struct Capture {
     state: Arc<Shared>,
-    wake: SyncSender<Instant>,
+    wake: SyncSender<()>,
     worker: Option<JoinHandle<Result<()>>>,
 }
 
@@ -144,11 +224,22 @@ impl Capture {
             ..Default::default()
         });
         let (wake, rx) = mpsc::sync_channel(1);
+        // Register the wake sender before re-checking `closed` so no Closed event is missed.
+        let wake_guard = {
+            if let Ok(mut guard) = source.worker_wake.lock() {
+                *guard = Some(wake.clone());
+            }
+            WorkerWakeGuard(source.worker_wake.clone())
+        };
+        if source.closed() {
+            return Err(Error::new(E_FAIL, "Fuente cerrada"));
+        }
         let shared = state.clone();
         let tx = wake.clone();
         let worker = thread::Builder::new()
             .name("wgc".into())
             .spawn(move || {
+                let _wake_guard = wake_guard;
                 let _apartment = Apartment::new(RO_INIT_MULTITHREADED)?;
                 run(item, &shared, tx, rx)
             })
@@ -172,7 +263,7 @@ impl Capture {
         if let Some(worker) = self.worker.take() {
             self.state.stop.store(true, Ordering::Release);
             // Full means another wakeup is already pending. Disconnected means exit.
-            let _ = self.wake.try_send(Instant::now());
+            let _ = self.wake.try_send(());
             worker
                 .join()
                 .map_err(|_| Error::new(E_FAIL, "Pánico del hilo WGC"))??;
@@ -218,40 +309,140 @@ fn device() -> Result<(ID3D11Device, IDirect3DDevice)> {
     Ok((device, wrapper))
 }
 
+fn is_device_lost(code: HRESULT) -> bool {
+    matches!(
+        code,
+        DXGI_ERROR_DEVICE_REMOVED
+            | DXGI_ERROR_DEVICE_RESET
+            | DXGI_ERROR_DEVICE_HUNG
+            | DXGI_ERROR_DRIVER_INTERNAL_ERROR
+    )
+}
+
+fn check_device_reason(native: &ID3D11Device, err: Error) -> Error {
+    // SAFETY: native retains this device throughout the session.
+    match unsafe { native.GetDeviceRemovedReason() } {
+        Ok(()) => err,
+        Err(reason) => reason,
+    }
+}
+
+fn qpc_now() -> i64 {
+    let mut counter = 0;
+    // SAFETY: writable stack slot. QPC always succeeds on Windows 11.
+    let _ = unsafe { QueryPerformanceCounter(&mut counter) };
+    counter
+}
+
+fn wait_for_valid_size(
+    item: &GraphicsCaptureItem,
+    state: &Shared,
+    rx: &mpsc::Receiver<()>,
+) -> Result<Option<SizeInt32>> {
+    loop {
+        if state.stopping() {
+            return Ok(None);
+        }
+        let size = item.Size()?;
+        if valid(size) {
+            return Ok(Some(size));
+        }
+        match rx.recv_timeout(MINIMIZED_POLL) {
+            Ok(()) | Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Error::new(E_FAIL, "Canal WGC cerrado"));
+            }
+        }
+    }
+}
+
+fn reset_backoff(attempt: u64) -> Duration {
+    match attempt {
+        1 => Duration::from_millis(200),
+        2 => Duration::from_millis(500),
+        _ => Duration::from_millis(1000),
+    }
+}
+
 fn run(
     item: GraphicsCaptureItem,
     state: &Shared,
-    tx: SyncSender<Instant>,
-    rx: mpsc::Receiver<Instant>,
+    tx: SyncSender<()>,
+    rx: mpsc::Receiver<()>,
 ) -> Result<()> {
-    let (native, device) = device()?;
     let mut frequency = 0;
     // SAFETY: valid mutable output, QPC frequency is constant on Windows 11.
     unsafe { QueryPerformanceFrequency(&mut frequency)? };
-    let mut stats = Stats {
-        size: item.Size()?,
-        ..Stats::default()
-    };
-    if !valid(stats.size) {
-        return Err(Error::new(E_FAIL, "Restaura la fuente antes de capturar"));
+    if frequency <= 0 {
+        return Err(Error::new(E_FAIL, "Frecuencia QPC no válida"));
     }
+    let mut stats = Stats::default();
+    loop {
+        let session_result = run_session(&item, state, frequency, &tx, &rx, &mut stats);
+        // Always deliver the exact latest counters after each session attempt.
+        *state.stats.lock().expect("stats lock") = stats;
+        match session_result {
+            Ok(()) => return Ok(()),
+            Err(e) if state.stopping() => {
+                eprintln!("Cierre concurrente WGC ignorado: {e}");
+                return Ok(());
+            }
+            Err(e) if is_device_lost(e.code()) && stats.device_resets < MAX_DEVICE_RESETS => {
+                stats.device_resets += 1;
+                eprintln!(
+                    "Dispositivo gráfico perdido ({e}). Reintento {}/{MAX_DEVICE_RESETS}...",
+                    stats.device_resets
+                );
+                state.publish(stats);
+                match rx.recv_timeout(reset_backoff(stats.device_resets)) {
+                    Ok(()) | Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        return Err(Error::new(E_FAIL, "Canal WGC cerrado"));
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn run_session(
+    item: &GraphicsCaptureItem,
+    state: &Shared,
+    frequency: i64,
+    tx: &SyncSender<()>,
+    rx: &mpsc::Receiver<()>,
+    stats: &mut Stats,
+) -> Result<()> {
+    let Some(initial_size) = wait_for_valid_size(item, state, rx)? else {
+        return Ok(());
+    };
+    stats.size = initial_size;
+    stats.frames_at_size = 0;
+    let (native, device) = device()?;
     let pool = Pool::CreateFreeThreaded(&device, FORMAT, BUFFERS, stats.size)?;
-    let session = pool.CreateCaptureSession(&item)?;
-    state.publish(stats);
+    let session = pool.CreateCaptureSession(item)?;
+    state.publish(*stats);
     let mut arrived = None;
+    let tx_cb = tx.clone();
+    let wake_qpc = Arc::new(AtomicI64::new(0));
+    let wake_cb = wake_qpc.clone();
     let result = (|| {
         arrived = Some(pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
-            // Coalesce wakeups only. Never queue a surface or block WGC.
-            let _ = tx.try_send(Instant::now());
+            // Coalesce wakeups only. Record the arrival QPC atomically without
+            // overwriting an older unread timestamp if the queue was already armed.
+            // Never queue a surface or block WGC.
+            let _ = wake_cb.compare_exchange(0, qpc_now(), Ordering::AcqRel, Ordering::Acquire);
+            let _ = tx_cb.try_send(());
             Ok(())
         }))?);
-        if state.stop.load(Ordering::Acquire) || state.closed.load(Ordering::Acquire) {
+        if state.stopping() {
             return Ok(());
         }
         session.StartCapture()?;
-        while !state.stop.load(Ordering::Acquire) && !state.closed.load(Ordering::Acquire) {
-            let notified = match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(instant) => instant,
+        while !state.stopping() {
+            match rx.recv_timeout(HEALTH_POLL) {
+                Ok(()) => (),
                 Err(RecvTimeoutError::Timeout) => {
                     // SAFETY: native retains this device throughout the session.
                     unsafe { native.GetDeviceRemovedReason()? };
@@ -260,41 +451,50 @@ fn run(
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(Error::new(E_FAIL, "Canal WGC cerrado"));
                 }
-            };
+            }
+            let wake_counter = wake_qpc.swap(0, Ordering::AcqRel);
+            let mut got_any = false;
             // One wake can cover both buffers. Bound work even with a fast producer.
             for index in 0..BUFFERS {
-                if state.stop.load(Ordering::Acquire) || state.closed.load(Ordering::Acquire) {
+                if state.stopping() {
                     break;
                 }
                 let frame = match pool.TryGetNextFrame() {
                     Ok(frame) => frame,
                     // windows-core maps success + null COM result to Error::empty.
                     Err(e) if e.code() == S_OK => break,
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(check_device_reason(&native, e)),
                 };
-                if index == 0 {
-                    stats.record_wake(notified.elapsed());
+                got_any = true;
+                let acquired_counter = qpc_now();
+                if index == 0 && wake_counter > 0 && acquired_counter >= wake_counter {
+                    let elapsed_ticks =
+                        qpc_ticks(acquired_counter - wake_counter, frequency).max(0) as u64;
+                    stats.record_wake_ticks(elapsed_ticks);
                 }
-                let result = inspect(&frame, frequency, &mut stats);
+                let result = inspect(&frame, acquired_counter, frequency, stats);
                 let close = frame.Close();
                 drop(frame);
-                let resize = result?;
-                close?;
+                let resize = result.map_err(|e| check_device_reason(&native, e))?;
+                close.map_err(|e| check_device_reason(&native, e))?;
                 if let Some(size) = resize {
-                    pool.Recreate(&device, FORMAT, BUFFERS, size)?;
+                    pool.Recreate(&device, FORMAT, BUFFERS, size)
+                        .map_err(|e| check_device_reason(&native, e))?;
                     stats.size = size;
                     stats.frames_at_size = 0;
                     stats.resizes += 1;
                     break;
                 }
             }
-            state.publish(stats);
+            if !got_any && !state.stopping() {
+                stats.wake_spurious += 1;
+            }
+            state.publish(*stats);
         }
         Ok(())
     })();
-    // Capture has ended. Always deliver the exact final counters before join.
-    *state.stats.lock().expect("stats lock") = stats;
     // Try all cleanup operations, including on partial subscription or startup failure.
+    // Close the session before unregistering the handler so no new frames arrive.
     let mut outcome = result;
     let mut cleanup = |step: Result<()>| {
         if let Err(e) = step {
@@ -305,10 +505,10 @@ fn run(
             }
         }
     };
+    cleanup(session.Close());
     if let Some(token) = arrived {
         cleanup(pool.RemoveFrameArrived(token));
     }
-    cleanup(session.Close());
     cleanup(pool.Close());
     cleanup(device.Close());
     outcome
@@ -341,13 +541,12 @@ fn qpc_ticks(counter: i64, frequency: i64) -> i64 {
 
 fn inspect(
     frame: &Direct3D11CaptureFrame,
+    acquired_counter: i64,
     frequency: i64,
     stats: &mut Stats,
 ) -> Result<Option<SizeInt32>> {
-    let mut counter = 0;
-    // SAFETY: writable stack slot. Measure dequeue time before texture inspection.
-    unsafe { QueryPerformanceCounter(&mut counter)? };
-    match classify(stats.size, frame.ContentSize()?) {
+    let content = frame.ContentSize()?;
+    match classify(stats.size, content) {
         Action::Use => (),
         action => {
             stats.discarded += 1;
@@ -361,9 +560,25 @@ fn inspect(
     let pts = frame.SystemRelativeTime()?.duration;
     let surface = frame.Surface()?;
     let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
-    // SAFETY: request the typed D3D texture IID, drop all references before Frame.Close.
-    let _texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
-    stats.record(pts, qpc_ticks(counter, frequency));
+    // SAFETY: request the typed D3D texture IID, read its descriptor on the stack,
+    // and drop all COM/WinRT references before Frame.Close.
+    let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: `texture` is a valid live ID3D11Texture2D and `desc` is writable stack storage.
+    unsafe { texture.GetDesc(&mut desc) };
+    stats.tex_size = SizeInt32 {
+        Width: desc.Width as i32,
+        Height: desc.Height as i32,
+    };
+    let size_ok = desc.Width >= content.Width as u32 && desc.Height >= content.Height as u32;
+    if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !size_ok {
+        stats.format_mismatches += 1;
+    }
+    // Phase 02 handoff point: pass (&texture, content, pts) before dropping here.
+    drop(texture);
+    drop(access);
+    drop(surface);
+    stats.record(pts, qpc_ticks(acquired_counter, frequency));
     Ok(None)
 }
 
@@ -435,7 +650,7 @@ mod tests {
     fn future_pts_do_not_bias_wake_latency() {
         let mut stats = Stats::default();
         stats.record(10_000, 9_999);
-        assert_eq!(stats.mean_ms(), None);
+        assert_eq!(stats.mean_wake_ms(), None);
         stats.record(9_000, 19_000);
         stats.record(20_000, 50_000);
         assert_eq!(
@@ -443,9 +658,31 @@ mod tests {
             (3, 1, 1)
         );
         assert_eq!(stats.offset_sum, 39_999);
-        stats.record_wake(Duration::from_millis(1));
-        stats.record_wake(Duration::from_millis(3));
-        assert_eq!(stats.mean_ms(), Some(2.0));
-        assert_eq!(stats.max_latency, Duration::from_millis(3));
+        assert_eq!(
+            (stats.offset_min, stats.offset_max),
+            (Some(-1), Some(30_000))
+        );
+        assert_eq!(
+            (
+                stats.delta_pts_samples,
+                stats.delta_pts_min,
+                stats.delta_pts_max
+            ),
+            (1, Some(11_000), Some(11_000))
+        );
+        stats.record_wake_ticks(10_000);
+        stats.record_wake_ticks(30_000);
+        assert_eq!(stats.mean_wake_ms(), Some(2.0));
+        assert_eq!(stats.max_wake_ms(), 3.0);
+    }
+
+    #[test]
+    fn device_lost_codes_are_classified() {
+        assert!(is_device_lost(DXGI_ERROR_DEVICE_REMOVED));
+        assert!(is_device_lost(DXGI_ERROR_DEVICE_RESET));
+        assert!(is_device_lost(DXGI_ERROR_DEVICE_HUNG));
+        assert!(is_device_lost(DXGI_ERROR_DRIVER_INTERNAL_ERROR));
+        assert!(!is_device_lost(S_OK));
+        assert!(!is_device_lost(E_FAIL));
     }
 }

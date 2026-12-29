@@ -1,15 +1,18 @@
 # Fase 01 — Prototipo de captura WGC
 
-Estado al 29/12/2026 · Prototipo local operativo, aceptación parcial. No pasar a fase 02.
+Estado al 29/12/2026 · Código auditado, corregido y verificado automáticamente. **No cerrar ni pasar a Fase 02** hasta completar las pruebas manuales pendientes.
 
 - [x] API y decisiones en [[09 Decisiones/ADR-002 Pipeline de captura]].
-- [x] Implementar selector del sistema para ventana o monitor y ayuda sin captura.
-- [x] Capturar una ventana propia en WGC, obtener texturas D3D11, tamaños y timestamps.
-- [x] Verificar cambio de tamaño, pausa, reinicio y cierre automático de fuente activa.
-- [x] Dos superficies y un aviso pendiente como máximo. Métricas locales en [[06 Benchmarks]].
-- [x] Pruebas unitarias de tamaño, tiempos, publicación de estadísticas y CPU. Comandos en [[03 Registro]].
-- [ ] Probar selector, aplicación externa, monitor y videojuego compatible con intervención del propietario.
-- [ ] Confirmar estabilidad prolongada, liberación repetida y respuesta a pérdida de dispositivo.
+- [x] Implementar selector del sistema para ventana o monitor (con cancelación `S_OK`/`E_ABORT`/`ERROR_CANCELLED` y wakeup inmediato) y ayuda sin captura.
+- [x] Capturar una ventana propia en WGC, obtener texturas D3D11, validar descriptor `GetDesc` (`BGRA8` y `>= ContentSize`), tamaños y timestamps.
+- [x] Investigar y demostrar el desfase `QPC - PTS` negativo (look-ahead de VBlank del compositor DWM a 180 Hz).
+- [x] Verificar cambio de tamaño, pausa (con liberación de VRAM medida), reinicio y cierre automático de fuente activa.
+- [x] Dos superficies y un aviso ZST pendiente como máximo (`spur=0`, `handles=421` constantes en 4 pasadas). Métricas locales antes/después en [[06 Benchmarks]].
+- [x] Recuperación acotada ante pérdida de dispositivo implementada y espera no bloqueante si la fuente arranca minimizada (`0×0`).
+- [x] Pruebas unitarias (10/10), `cargo fmt`, `cargo check`, `cargo clippy -- -D warnings`, `cargo build --release` y `measure-gpu.ps1` (corregido para PS 5.1). Ver [[03 Registro]].
+- [ ] Probar `--pick` (cancelación, aplicación externa, monitores `DISPLAY1`/`DISPLAY2`) y minimizar/restaurar/redimensionar/cerrar ventana externa.
+- [ ] Captura a `1920×1080` con contenido dinámico `≥60 FPS` y videojuego compatible (ventana y sin bordes).
+- [ ] Confirmar estabilidad durante `≥30 minutos`, liberación repetida (20× pausa/reanudar) y, si ocurre, recuperación real ante pérdida de dispositivo.
 
 ## Cómo repetir la autoprueba
 

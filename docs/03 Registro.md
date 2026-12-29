@@ -29,5 +29,36 @@
 - `.\target\release\clipapp.exe --self-test` y repeticiones mediante `.\scripts\measure-gpu.ps1` dieron PASS en la RTX 3060 tras las correcciones. Última medición, 119 y 76 frames válidos, un descarte por cambio de tamaño, CPU y memoria en [[06 Benchmarks]]. El selector interactivo y juego no se probaron. Ver matriz de [[10 Fases/Fase 01 - Captura]].
 - Hito inicial local `feat: add Windows 11 WGC and D3D11 capture diagnostics`. Obtener su hash con `git log -1 --format=%H --grep="feat: add Windows 11 WGC"`. Sin push. Siguiente paso, completar validación manual antes de fase 02.
 
+## 29/12/2026 — Sesión 4 · Antigravity · main · Auditoría y validación técnica Fase 01
+
+- Objetivo: auditar, corregir y validar la Fase 01 sobre el commit `ae18adc77340244f5d362e5f71530ac0f26b8725` sin iniciar Fase 02 (encoder, audio ni búfer circular).
+- Archivos modificados: `apps/clipapp/src/capture.rs`, `apps/clipapp/src/desktop.rs`, `apps/clipapp/src/metrics.rs`, `apps/clipapp/src/main.rs`, `scripts/measure-gpu.ps1` y documentación de Obsidian (`01 Estado`, `02 Roadmap`, `03 Registro`, `05 Arquitectura`, `06 Benchmarks`, `ADR-002`, `Fase 01 - Captura`). Sin nuevas dependencias ni nuevas features en `Cargo.toml`.
+- Investigación del desfase `QPC - PTS`: `EnumDisplaySettings` confirmó dos monitores `1920×1080 @ 180 Hz` (`\\.\DISPLAY1` y `\\.\DISPLAY2`). `QueryPerformanceFrequency` = `10 000 000 Hz`. `DwmGetCompositionTimingInfo` (`Pack=1`, `cbSize=292`, `hr=0`) devolvió `rateRefresh=10000000/55555 (180,002 Hz)`, `qpcRefreshPeriod=55555 (5,5555 ms)` y `qpcVBlank/qpcCompose - QPC = +4,867 ms`. En ejecución real, todos los `dPTS_ms` mínimos/máximos fueron múltiplos exactos de `5,5555 ms` (`16,67`, `50,00`, `55,56`, `61,11`, `66,67 ms`) y los `QPC-PTS_ms` negativos cayeron dentro del look-ahead de 1 VBlank (`−4,80 ms` mín.). Conclusión: comportamiento normal del compositor DWM, no bug ni deriva de reloj.
+- Correcciones aplicadas tras auditoría:
+  1. `capture.rs`: wakeup binario `sync_channel<()>(1)` + `AtomicI64` (`wake_qpc`) con `compare_exchange` para impedir que avisos antiguos inflen `aviso_lectura_ms`; campo muerto `Shared::wake_qpc` eliminado.
+  2. `capture.rs`: registro `WakeSlot` en `Source::closed()` para despertar al instante al hilo WGC (antes hasta 1 s de retraso en `recv_timeout`).
+  3. `capture.rs`: espera no bloqueante (`MINIMIZED_POLL = 250 ms`) si `item.Size()` es `0×0` al reanudar con la fuente minimizada, en lugar de abortar el programa.
+  4. `capture.rs`: validación de `ID3D11Texture2D::GetDesc` en pila (formato `DXGI_FORMAT_B8G8R8A8_UNORM` y dimensiones `>= content_size`) con `SAFETY:` explícito y `drop` antes de `frame.Close()`; validación defensiva `frequency > 0`.
+  5. `capture.rs`: detección de pérdida de dispositivo (`DXGI_ERROR_DEVICE_REMOVED/RESET/HUNG/DRIVER_INTERNAL_ERROR`) también ante errores de `TryGetNextFrame`/`inspect`/`Close`/`Recreate`, y recuperación acotada (`MAX_DEVICE_RESETS = 3` con backoff 200/500/1000 ms). Cierre concurrente benigno tratado como `Ok(())`. Orden de cierre actualizado a `session.Close()` → `RemoveFrameArrived()` → `pool.Close()` → `device.Close()`.
+  6. `capture.rs`: frontera explícita documentada para Fase 02 (`(&texture, content, pts)` y requisito de `ID3D11Multithread::SetMultithreadProtected(true)` al compartir `immediate context`).
+  7. `desktop.rs`: `WakeOwner` (`Mutex<Option<isize>>` + `WakeGuard`) para despertar inmediatamente `GetMessageW` en `PICK_DONE` (`WM_APP+2`) y `SOURCE_CLOSED` (`WM_APP+3`); cancelación `E_ABORT` añadida; `let _ = request.Cancel()` para carrera benigna; terminación NUL garantizada en `szTip` (`.take(len - 1)`).
+  8. `main.rs`: tolerar error concurrente de `engine.stop()` cuando `source.closed()` ya es `true`; validar `format_mismatches == 0` en `--self-test`.
+  9. `metrics.rs`: añadido `GetProcessHandleCount`, FPS/CPU instantáneos, rango `QPC-PTS` (`[min..max]`), `dPTS_ms` (`media[min..max]`), `tex`, `fmt_err`, `resets` y `spur`.
+  10. `scripts/measure-gpu.ps1`: corregida compatibilidad con Windows PowerShell 5.1 sustituyendo `[double]::IsFinite` por comprobación `IsNaN`/`IsInfinity`.
+- Comandos y resultados reales:
+  - Baseline `clipapp.exe --self-test` (pre-cambios): `PASS` (`EXIT=0`), `QPC-PTS_ms=-1,362` y `-1,276`, CPU `0,71 %`/`0,78 %`, privada `52,26`/`52,91 MiB`.
+  - Baseline `measure-gpu.ps1` en PS 5.1: falló por `[double]::IsFinite` ausente en .NET Framework.
+  - `cargo fmt --all` y `cargo fmt --all -- --check`: `OK`.
+  - `cargo check --workspace --all-targets --locked --offline`: `OK` (`0,49 s`).
+  - `cargo test --workspace --locked --offline`: `OK` (`1/1` en `clip-core`, `9/9` en `clipapp`, `0` fallos).
+  - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`: `OK` (0 avisos).
+  - `cargo build --release --locked --offline`: `OK` (`324 608` bytes, `+5 632` bytes sobre `318 976`).
+  - `clipapp.exe` sin args: ayuda, `EXIT=0`. `--invalid`: error `0x80004005`, `EXIT=1`.
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\measure-gpu.ps1`: `PASS` (`EXIT=0`), dedicada `11,67 MiB` → `2,31 MiB` al pausar, compartida `0,86 MiB` → `0,00 MiB`, `handles=421` constantes, `fmt_err=0`, `spur=0`, `resets=0`, `retrocesos=0`, aviso→lectura `0,012–0,017 ms` media. (Una muestra de motor durante pausa marcó estado `3221228486` / `PDH_INVALID_DATA`, excluida correctamente por el script.)
+  - 3 pasadas consecutivas de `--self-test`: todas `PASS` (`EXIT=0`), `handles=421` constantes, `fmt_err=0`, `spur=0`, `resets=0`, `retrocesos=0`. Ver tabla completa en [[06 Benchmarks]].
+- Pruebas no realizadas (requieren interacción de Alberto o tiempo real): `--pick` (cancelación, ventana externa, monitores `DISPLAY1`/`DISPLAY2`), minimizar/restaurar/redimensionar/cerrar ventana externa, captura 1920×1080 ≥60 FPS dinámica, videojuego real y prueba de estabilidad de ≥30 minutos.
+- Decisión: **No cerrar Fase 01 ni avanzar a Fase 02** hasta completar dichas pruebas manuales y autorización de Alberto.
+- Commit local: pendiente de registrar en el commit inmediatamente posterior a esta actualización de docs. Sin push (no hay remoto configurado).
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

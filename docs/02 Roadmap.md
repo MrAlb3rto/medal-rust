@@ -3,7 +3,7 @@
 | Fase | Entrega | Criterio de aceptación | Estado |
 |---|---|---|---|
 | 00 | Entorno + vault + Git | build/fmt/test/clippy, arranque y repo privado sincronizado | Local verificado, sincronización privada pendiente |
-| 01 | Captura WGC/D3D11 | Seleccionar ventana/monitor, recibir frames/timestamps, cerrar, redimensionar y recuperar sin fugas | Prototipo probado con ventana propia, pendientes selector, juego y estabilidad |
+| 01 | Captura WGC/D3D11 | Seleccionar ventana/monitor, recibir frames/timestamps, cerrar, redimensionar y recuperar sin fugas | Código auditado y corregido; PTS explicado; pendientes `--pick`, 1080p60+, juego y 30 min |
 | 02 | Encoder H.264 hardware | Detectar y probar MFT hardware; generar stream válido; fallback explícito | Pendiente |
 | 03 | Replay buffer y MP4 | Guardar 15/30/60 s o duración personalizada con memoria acotada; exportar sin recodificar vídeo | Pendiente |
 | 04 | Atajo global | Capturar al pulsar hotkey configurable; no duplicar por mantener tecla; respuesta rápida | Pendiente |

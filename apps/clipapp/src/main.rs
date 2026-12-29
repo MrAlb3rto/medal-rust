@@ -126,6 +126,9 @@ impl Probe {
         if stats.regressions > 0 {
             return Err(fail("Timestamp regresivo"));
         }
+        if stats.format_mismatches > 0 {
+            return Err(fail("Formato o tamaño de textura inesperado"));
+        }
         if stats.frames_at_size < 2 || stats.latency_samples == 0 {
             return Ok(false);
         }
@@ -164,7 +167,8 @@ fn diagnose(test: bool) -> Result<()> {
         };
         (None, item)
     };
-    let source = capture::Source::new(item)?;
+    let (owner_wake, _wake_guard) = owner.wake_handle();
+    let source = capture::Source::new(item, owner_wake)?;
     let mut tray = Tray::new(&owner)?;
     let mut report = Report::begin()?;
     let mut active = Some(Capture::start(&source)?);
@@ -172,13 +176,24 @@ fn diagnose(test: bool) -> Result<()> {
         let event = desktop::next(&owner)?;
         if source.closed() || active.as_ref().is_some_and(Capture::finished) {
             if let Some(engine) = active.take() {
-                let stats = engine.stop()?;
+                let stats_fallback = engine.stats();
+                let stats = match engine.stop() {
+                    Ok(stats) => stats,
+                    Err(e) if source.closed() => {
+                        eprintln!("Error concurrente al cerrar fuente: {e}");
+                        stats_fallback
+                    }
+                    Err(e) => return Err(e),
+                };
                 println!(
-                    "Fin de sesión · {} frames · {} descartes",
-                    stats.frames, stats.discarded
+                    "Fin de sesión · {} frames · {} descartes · {} resets · {} fmt_err",
+                    stats.frames, stats.discarded, stats.device_resets, stats.format_mismatches
                 );
                 if test && stats.regressions > 0 {
                     return Err(fail("Timestamp regresivo"));
+                }
+                if test && stats.format_mismatches > 0 {
+                    return Err(fail("Formato o tamaño de textura inesperado"));
                 }
             }
             if !source.closed() {

@@ -30,7 +30,9 @@ try {
         $time = $set.Timestamp.ToString('HH:mm:ss.fff')
         foreach ($sample in $set.CounterSamples) {
             if ($sample.InstanceName -notlike "$prefix*") { continue }
-            if ($sample.Status -notin 0,1 -or -not [double]::IsFinite($sample.CookedValue)) {
+            $value = $sample.CookedValue
+            $finite = -not [double]::IsNaN($value) -and -not [double]::IsInfinity($value)
+            if ($sample.Status -notin 0,1 -or -not $finite) {
                 Write-Warning "$time Invalid sample $($sample.Path), status $($sample.Status)"
                 continue
             }

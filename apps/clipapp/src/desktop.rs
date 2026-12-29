@@ -20,8 +20,58 @@ use windows::{
 };
 
 const TRAY: u32 = WM_APP + 1;
+const PICK_DONE: u32 = WM_APP + 2;
+const SOURCE_CLOSED: u32 = WM_APP + 3;
 const TICK: usize = 1;
 const ANIMATE: usize = 2;
+
+/// Thread-safe handle slot used to wake the owner's STA message loop immediately
+/// from WinRT callbacks (`PickSingleItemAsync` completion, `GraphicsCaptureItem::Closed`).
+/// The slot is cleared on `Drop` before the owner window can be destroyed.
+#[derive(Clone, Default)]
+pub struct WakeOwner(std::sync::Arc<std::sync::Mutex<Option<isize>>>);
+
+impl WakeOwner {
+    fn from_hwnd(hwnd: HWND) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(Some(
+            hwnd.0 as isize,
+        ))))
+    }
+
+    pub fn notify_closed(&self) {
+        self.post(SOURCE_CLOSED);
+    }
+
+    fn notify_pick_done(&self) {
+        self.post(PICK_DONE);
+    }
+
+    fn post(&self, msg: u32) {
+        let Ok(guard) = self.0.lock() else {
+            return;
+        };
+        if let Some(raw) = *guard {
+            let hwnd = HWND(raw as *mut core::ffi::c_void);
+            // SAFETY: while the slot holds Some(raw), the owner HWND is guaranteed alive
+            // because `clear()` runs before `DestroyWindow`. PostMessageW is thread-safe.
+            let _ = unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.0.lock() {
+            *guard = None;
+        }
+    }
+}
+
+pub struct WakeGuard(WakeOwner);
+
+impl Drop for WakeGuard {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: Win32 supplies these arguments. Keep the owner alive until the
@@ -40,6 +90,8 @@ pub enum Event {
     Tick,
     Animate,
     Toggle,
+    SourceClosed,
+    PickDone,
     Exit,
     Other,
 }
@@ -57,6 +109,8 @@ pub fn next(owner: &Window) -> Result<Event> {
             match (msg.message, msg.wParam.0, msg.lParam.0 as u32) {
                 (WM_TIMER, TICK, _) => return Ok(Event::Tick),
                 (WM_TIMER, ANIMATE, _) => return Ok(Event::Animate),
+                (SOURCE_CLOSED, _, _) => return Ok(Event::SourceClosed),
+                (PICK_DONE, _, _) => return Ok(Event::PickDone),
                 (WM_KEYDOWN, 0x20, flags) if flags & (1 << 30) == 0 => return Ok(Event::Toggle),
                 (TRAY, _, WM_LBUTTONUP) => return Ok(Event::Toggle),
                 (WM_KEYDOWN, 0x1b, _) | (TRAY, _, WM_RBUTTONUP) => return Ok(Event::Exit),
@@ -145,6 +199,12 @@ impl Window {
         }
     }
 
+    pub fn wake_handle(&self) -> (WakeOwner, WakeGuard) {
+        let wake = WakeOwner::from_hwnd(self.0);
+        let guard = WakeGuard(wake.clone());
+        (wake, guard)
+    }
+
     pub fn pick(&self) -> Result<Option<GraphicsCaptureItem>> {
         let picker = GraphicsCapturePicker::new()?;
         let init: IInitializeWithWindow = picker.cast()?;
@@ -152,13 +212,15 @@ impl Window {
         unsafe { init.Initialize(self.0)? };
         let request = picker.PickSingleItemAsync()?;
         let (tx, rx) = mpsc::sync_channel(1);
+        let (wake, _guard) = self.wake_handle();
         request.when(move |result| {
             let _ = tx.try_send(result);
+            wake.notify_pick_done();
         })?;
         loop {
             match rx.try_recv() {
                 Ok(Ok(item)) => return Ok(Some(item)),
-                Ok(Err(e)) if e.code() == S_OK || e.code() == HRESULT_FROM_WIN32_CANCELLED => {
+                Ok(Err(e)) if is_picker_cancelled(e.code()) => {
                     return Ok(None);
                 }
                 Ok(Err(e)) => return Err(e),
@@ -167,10 +229,10 @@ impl Window {
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
-            // Pump the STA while the modal system picker is open. The owner's
-            // one-second timer also wakes us after completion on another thread.
+            // Pump the STA while the modal system picker is open. Completion wakes us
+            // immediately via PICK_DONE posted by the callback above.
             if matches!(next(self)?, Event::Exit) {
-                request.Cancel()?;
+                let _ = request.Cancel();
                 return Ok(None);
             }
         }
@@ -230,6 +292,10 @@ impl Window {
 const HRESULT_FROM_WIN32_CANCELLED: windows::core::HRESULT =
     windows::core::HRESULT::from_components(1, 7, ERROR_CANCELLED.0);
 
+fn is_picker_cancelled(code: windows::core::HRESULT) -> bool {
+    code == S_OK || code == E_ABORT || code == HRESULT_FROM_WIN32_CANCELLED
+}
+
 pub struct Tray(NOTIFYICONDATAW);
 
 impl Tray {
@@ -265,7 +331,14 @@ impl Tray {
             )
         };
         self.0.szTip.fill(0);
-        for (slot, unit) in self.0.szTip.iter_mut().zip(tip.encode_utf16()) {
+        let max_units = self.0.szTip.len().saturating_sub(1);
+        for (slot, unit) in self
+            .0
+            .szTip
+            .iter_mut()
+            .take(max_units)
+            .zip(tip.encode_utf16())
+        {
             *slot = unit;
         }
         // SAFETY: shared system icon, initialized structure and live owner HWND.
