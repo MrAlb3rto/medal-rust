@@ -142,7 +142,6 @@ pub(super) struct Converter {
     ctx: ID3D11VideoContext1,
     en: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
-    inputs: Vec<(ID3D11Texture2D, ID3D11VideoProcessorInputView)>,
     outputs: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
 }
 
@@ -161,7 +160,7 @@ impl Converter {
             OutputFrameRate: rate,
             OutputWidth: cfg.width,
             OutputHeight: cfg.height,
-            Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+            Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
         };
         // SAFETY: single progressive stream on the protected immediate context.
         unsafe {
@@ -178,6 +177,25 @@ impl Converter {
                 &processor,
                 DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
             );
+            // Guarantee opaque black bars when letterboxing non-matching aspect ratios.
+            let black = D3D11_VIDEO_COLOR {
+                Anonymous: D3D11_VIDEO_COLOR_0 {
+                    RGBA: D3D11_VIDEO_COLOR_RGBA {
+                        R: 0.0,
+                        G: 0.0,
+                        B: 0.0,
+                        A: 1.0,
+                    },
+                },
+            };
+            ctx.VideoProcessorSetOutputBackgroundColor(&processor, false, &black);
+            let src_rect = RECT {
+                left: 0,
+                top: 0,
+                right: size.0 as i32,
+                bottom: size.1 as i32,
+            };
+            ctx.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&src_rect));
             let dst = fit(size, (cfg.width, cfg.height));
             ctx.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dst));
             Ok(Self {
@@ -186,35 +204,32 @@ impl Converter {
                 ctx,
                 en,
                 processor,
-                inputs: Vec::with_capacity(SLOTS),
                 outputs: Vec::with_capacity(8),
             })
         }
     }
 
-    pub fn convert(&mut self, frame: &Frame, sample: &IMFSample) -> Result<()> {
-        // SAFETY: only use surfaces of this device. The allocator checks out
-        // a single NV12 subresource until the last IMFSample reference drops.
-        // View cache owns COM references, never a lease on the sample itself.
+    /// Converts `src` BGRA texture directly into the allocator-owned NV12 texture
+    /// without an intermediate BGRA copy. The caller flushes the context before
+    /// closing any WGC frame lease. No COM reference to `src` is retained.
+    pub fn convert_direct(&mut self, src: &ID3D11Texture2D, dst: &ID3D11Texture2D) -> Result<()> {
+        // SAFETY: only use surfaces of this device. `dst` comes from an active
+        // IMFSample lease held on the encoder thread until the MFT releases it.
+        // Output view cache holds allocator textures for the converter's lifetime;
+        // input view is created and released before returning so WGC surfaces are
+        // never retained past Frame.Close.
         unsafe {
-            let dx: IMFDXGIBuffer = sample.GetBufferByIndex(0)?.cast()?;
-            let mut raw = std::ptr::null_mut();
-            dx.GetResource(&ID3D11Texture2D::IID, &mut raw)?;
-            let texture = ID3D11Texture2D::from_raw(raw);
-            if dx.GetSubresourceIndex()? != 0 {
-                return Err(fail("NV12 array no soportado"));
-            }
-            let out = if let Some((_, view)) = self.outputs.iter().find(|(t, _)| t == &texture) {
+            let out = if let Some((_, view)) = self.outputs.iter().find(|(t, _)| t == dst) {
                 view
             } else {
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
-                texture.GetDesc(&mut desc);
+                dst.GetDesc(&mut desc);
                 if desc.Format != DXGI_FORMAT_NV12 || desc.ArraySize != 1 {
                     return Err(fail("Superficie de salida incompatible"));
                 }
                 let mut view = None;
                 self.video.CreateVideoProcessorOutputView(
-                    &texture,
+                    dst,
                     &self.en,
                     &D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                         ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
@@ -226,35 +241,23 @@ impl Converter {
                     self.outputs.clear();
                 }
                 self.outputs
-                    .push((texture, view.ok_or_else(|| fail("Vista NV12 ausente"))?));
+                    .push((dst.clone(), view.ok_or_else(|| fail("Vista NV12 ausente"))?));
                 &self.outputs.last().unwrap().1
             };
-            let input =
-                if let Some((_, view)) = self.inputs.iter().find(|(t, _)| t == &frame.texture) {
-                    view
-                } else {
-                    let mut view = None;
-                    self.video.CreateVideoProcessorInputView(
-                        &frame.texture,
-                        &self.en,
-                        &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                            ..Default::default()
-                        },
-                        Some(&mut view),
-                    )?;
-                    if self.inputs.len() == SLOTS {
-                        self.inputs.clear();
-                    }
-                    self.inputs.push((
-                        frame.texture.clone(),
-                        view.ok_or_else(|| fail("Vista BGRA ausente"))?,
-                    ));
-                    &self.inputs.last().unwrap().1
-                };
+            let mut input_view = None;
+            self.video.CreateVideoProcessorInputView(
+                src,
+                &self.en,
+                &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+                    ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+                    ..Default::default()
+                },
+                Some(&mut input_view),
+            )?;
+            let input = input_view.ok_or_else(|| fail("Vista BGRA ausente"))?;
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
-                pInputSurface: ManuallyDrop::new(Some(input.clone())),
+                pInputSurface: ManuallyDrop::new(Some(input)),
                 ..Default::default()
             };
             let result =
@@ -262,7 +265,6 @@ impl Converter {
                     .VideoProcessorBlt(&self.processor, out, 0, std::slice::from_ref(&stream));
             // The generated union-style stream does not release its own view.
             ManuallyDrop::drop(&mut stream.pInputSurface);
-
             result
         }
     }

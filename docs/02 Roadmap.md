@@ -4,7 +4,7 @@
 |---|---|---|---|
 | 00 | Entorno + vault + Git | build/fmt/test/clippy, arranque y repo privado sincronizado | origin/main local en 32d2a55 al inicio, privacidad sin comprobar |
 | 01 | Captura WGC/D3D11 | Selección, frames, tiempos, ciclo de vida y estabilidad | Aceptación funcional del usuario 10/10. Recuperación física y medidas ampliadas pendientes |
-| 02 | Encoder H.264 hardware | MFT hardware, conversión y flujo reproducible | Implementado, listo para auditoría. Rendimiento sostenido pendiente |
+| 02 | Encoder H.264 hardware | Detectar y probar MFT hardware; generar stream válido; fallback explícito | Auditado y optimizado (NV12 directo, −30,6 % VRAM, −69,9 % 3D). Pendientes juego real, 30 min y `1080p60` sin carga 3D externa |
 | 03 | Replay buffer y MP4 | Guardar 15/30/60 s o duración personalizada con memoria acotada; exportar sin recodificar vídeo | Pendiente |
 | 04 | Atajo global | Capturar al pulsar hotkey configurable; no duplicar por mantener tecla; respuesta rápida | Pendiente |
 | 05 | Audio | Audio de juego/proceso y micrófono opcional (apagado por defecto); sincronía audio/vídeo comprobada | Pendiente |

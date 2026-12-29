@@ -91,13 +91,13 @@ pub(crate) use mp4::check_output;
 
 use crate::Apartment;
 use std::{
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    sync::mpsc::{self, Receiver, SyncSender},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 use windows::Win32::{Graphics::Direct3D11::*, System::WinRT::RO_INIT_MULTITHREADED};
 
-const SLOTS: usize = 3;
+const QUEUE_DEPTH: usize = 4;
 const TICKS: i64 = 10_000_000;
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -172,9 +172,13 @@ impl Timeline {
     }
 }
 
+pub(super) struct Nv12Slot {
+    pub id: usize,
+    pub texture: ID3D11Texture2D,
+}
+
 struct Frame {
-    texture: ID3D11Texture2D,
-    size: (u32, u32),
+    slot_id: usize,
     pts: i64,
     arrival: Instant,
     offline: bool,
@@ -186,32 +190,32 @@ enum Message {
 }
 
 trait Backend {
-    fn run(&mut self, rx: Receiver<Message>, recycle: SyncSender<Option<Frame>>) -> Result<()>;
+    fn run(&mut self, rx: Receiver<Message>, free_tx: SyncSender<Nv12Slot>) -> Result<()>;
 }
 
 pub struct Pipeline {
     config: Config,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    free: Receiver<Option<Frame>>,
+    free_rx: Receiver<Nv12Slot>,
+    converter: Option<gpu::Converter>,
     send: SyncSender<Message>,
     worker: Option<JoinHandle<Result<()>>>,
     timeline: Timeline,
     received: u64,
     rate_drop: u64,
     busy_drop: u64,
+    convert_time: Duration,
     began: Instant,
 }
 
 impl Pipeline {
     pub fn start(device: &ID3D11Device, config: Config) -> Result<Self> {
         let context = gpu::protect(device)?;
-        let (recycle, free) = mpsc::sync_channel(SLOTS);
-        for _ in 0..SLOTS {
-            recycle.try_send(None).expect("pool capacity");
-        }
-        // At most SLOTS frames, one outstanding MF event and one end marker.
-        let (send, rx) = mpsc::sync_channel(SLOTS + 2);
+        // Bounded queue: at most QUEUE_DEPTH pre-converted NV12 frames,
+        // one outstanding MF event and one end marker.
+        let (free_tx, free_rx) = mpsc::sync_channel(QUEUE_DEPTH);
+        let (send, rx) = mpsc::sync_channel(QUEUE_DEPTH + 2);
         let dev = device.clone();
         let notify = send.clone();
         let (ready, started) = mpsc::sync_channel(1);
@@ -221,7 +225,7 @@ impl Pipeline {
                 let _apt = Apartment::new(RO_INIT_MULTITHREADED)?;
                 let mut backend = transform::Hardware::open(dev, config, notify)?;
                 let _ = ready.send(());
-                backend.run(rx, recycle)
+                backend.run(rx, free_tx)
             })
             .map_err(|e| fail(&e.to_string()))?;
         if started.recv().is_err() {
@@ -235,13 +239,15 @@ impl Pipeline {
             config,
             device: device.clone(),
             context,
-            free,
+            free_rx,
+            converter: None,
             send,
             worker: Some(worker),
             timeline: Timeline::default(),
             received: 0,
             rate_drop: 0,
             busy_drop: 0,
+            convert_time: Duration::ZERO,
             began: Instant::now(),
         })
     }
@@ -256,6 +262,21 @@ impl Pipeline {
 
     pub fn push(&mut self, src: &ID3D11Texture2D, size: (u32, u32), pts: i64) -> Result<()> {
         self.enqueue(src, size, pts, false)
+    }
+
+    fn take_slot(&self, fixture: bool) -> Result<Option<Nv12Slot>> {
+        if fixture {
+            self.free_rx
+                .recv_timeout(Duration::from_secs(5))
+                .map(Some)
+                .map_err(|_| fail("Timeout del generador de prueba"))
+        } else {
+            match self.free_rx.try_recv() {
+                Ok(slot) => Ok(Some(slot)),
+                Err(mpsc::TryRecvError::Empty) => Ok(None),
+                Err(mpsc::TryRecvError::Disconnected) => Err(fail("Encoder desconectado")),
+            }
+        }
     }
 
     fn enqueue(
@@ -276,56 +297,58 @@ impl Pipeline {
             return Ok(());
         }
 
-        // Only the offline generator may wait. WGC always uses try_recv.
-        let slot = if fixture {
-            self.free
-                .recv_timeout(Duration::from_secs(5))
-                .map_err(|_| fail("Timeout del generador de prueba"))?
-        } else {
-            match self.free.try_recv() {
-                Ok(slot) => slot,
-                Err(TryRecvError::Empty) => {
-                    self.busy_drop += 1;
-                    return Ok(());
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.join()?;
-                    return Err(fail("Encoder desconectado"));
-                }
+        let Some(slot) = self.take_slot(fixture)? else {
+            if fixture || pts == 0 {
+                return Err(fail(
+                    "El pool NV12 no pudo entregar una muestra obligatoria",
+                ));
             }
+            self.busy_drop += 1;
+            return Ok(());
         };
         let arrival = Instant::now();
-        let texture = match slot {
-            Some(old) if old.size == size => old.texture,
-            _ => gpu::bgra(&self.device, size)?,
-        };
-        // One GPU copy detaches the image from the WGC lease before Frame.Close.
-        // SAFETY: caller validated source extent/format. Destination has the exact
-        // content size, no MSAA and is exclusively owned until worker recycles it.
-        unsafe {
-            let area = D3D11_BOX {
-                right: size.0,
-                bottom: size.1,
-                back: 1,
-                ..Default::default()
-            };
-            self.context
-                .CopySubresourceRegion(&texture, 0, 0, 0, 0, src, 0, Some(&area));
+        if self.converter.as_ref().is_none_or(|v| v.size != size) {
+            self.converter = Some(gpu::Converter::new(&self.device, size, self.config)?);
         }
-        self.send
-            .try_send(Message::Frame(Frame {
-                texture,
-                size,
-                pts,
-                arrival,
-                offline: fixture,
-            }))
-            .map_err(|_| fail("Canal de entrada MFT interrumpido"))
+        // Single-pass direct GPU BGRA -> NV12 conversion (no intermediate BGRA copy).
+        // Flushing immediately lets WDDM batch multiple conversions inside one 3D time-slice.
+        self.converter
+            .as_mut()
+            .unwrap()
+            .convert_direct(src, &slot.texture)?;
+        // SAFETY: protected immediate context, submits queued blit work now before Frame.Close.
+        unsafe {
+            self.context.Flush();
+        }
+        self.convert_time += arrival.elapsed();
+        let msg = Message::Frame(Frame {
+            slot_id: slot.id,
+            pts,
+            arrival,
+            offline: fixture,
+        });
+        if fixture {
+            self.send
+                .send(msg)
+                .map_err(|_| fail("Canal de entrada MFT interrumpido"))
+        } else {
+            match self.send.try_send(msg) {
+                Ok(()) => Ok(()),
+                Err(mpsc::TrySendError::Full(_)) => {
+                    self.busy_drop += 1;
+                    Ok(())
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    self.join()?;
+                    Err(fail("Encoder desconectado"))
+                }
+            }
+        }
     }
 
     fn join(&mut self) -> Result<()> {
         if let Some(worker) = self.worker.take() {
-            let _ = self.send.try_send(Message::End);
+            let _ = self.send.send(Message::End);
             worker.join().map_err(|_| fail("Pánico del encoder"))??;
         }
         Ok(())
@@ -335,11 +358,12 @@ impl Pipeline {
         let secs = self.began.elapsed().as_secs_f64().max(1e-6);
         let result = self.join();
         println!(
-            "Entrada={} fps_entrada={:.2} descartes_cadencia={} descartes_cola={}",
+            "Entrada={} fps_entrada={:.2} descartes_cadencia={} descartes_cola={} blit_flush={:?}",
             self.received,
             self.received as f64 / secs,
             self.rate_drop,
-            self.busy_drop
+            self.busy_drop,
+            self.convert_time
         );
         result
     }

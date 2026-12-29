@@ -43,13 +43,13 @@ impl Drop for Activation {
 pub(super) struct Hardware {
     _activation: Activation,
     transform: IMFTransform,
+    api: ICodecAPI,
     events: IMFMediaEventGenerator,
     callback: IMFAsyncCallback,
     _manager: IMFDXGIDeviceManager,
     pool: IMFVideoSampleAllocatorEx,
-    device: ID3D11Device,
+    _device: ID3D11Device,
     config: Config,
-    converter: Option<gpu::Converter>,
     next_key: i64,
 }
 
@@ -57,9 +57,10 @@ fn key_interval(c: Config) -> i64 {
     i64::from(c.gop) * TICKS / i64::from(c.fps)
 }
 
-fn replace_pending(live: bool, previous_pts: Option<i64>) -> bool {
+fn should_drop_oldest_live(live: bool, len: usize, first_pts: Option<i64>) -> bool {
     // Keep the first sample at PTS=0 even when NeedInput is delayed.
-    live && previous_pts.is_some_and(|pts| pts != 0)
+    // Allow QUEUE_DEPTH pre-converted NV12 frames to batch inside one WDDM 3D slice.
+    live && len >= QUEUE_DEPTH && first_pts.is_some_and(|pts| pts != 0)
 }
 
 impl Hardware {
@@ -118,11 +119,6 @@ impl Hardware {
             }
             api.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(config.gop))
                 .inspect_err(|_| eprintln!("GOP"))?;
-            if let Err(e) =
-                api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32))
-            {
-                eprintln!("Control B=0 rechazado ({e}). Se exige orden de salida PTS=DTS.");
-            }
             let output = media(config, MFVideoFormat_H264)?;
             let input = media(config, MFVideoFormat_NV12)?;
             transform
@@ -131,6 +127,12 @@ impl Hardware {
             transform
                 .SetInputType(0, &input, 0)
                 .inspect_err(|_| eprintln!("NV12 input"))?;
+            // Try setting B=0 after output/input types are negotiated (some drivers require it).
+            if let Err(e) =
+                api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32))
+            {
+                eprintln!("Control B=0 rechazado ({e}). Se exige orden de salida PTS=DTS.");
+            }
             let actual = transform.GetOutputCurrentType(0)?;
             if actual.GetUINT32(&MF_MT_AVG_BITRATE)? != config.bitrate {
                 return Err(fail("El MFT cambió el bitrate solicitado"));
@@ -141,13 +143,13 @@ impl Hardware {
             Ok(Self {
                 _activation: activation,
                 transform,
+                api,
                 events,
                 callback: Callback(tx).into(),
-                pool,
-                device: device.clone(),
+                _device: device.clone(),
                 _manager: manager.clone(),
+                pool,
                 config,
-                converter: None,
                 next_key: key_interval(config),
             })
         }
@@ -162,32 +164,64 @@ impl Hardware {
         unsafe { self.transform.ProcessMessage(kind, 0) }
     }
 
-    fn submit(&mut self, frame: &Frame) -> Result<bool> {
-        if self.converter.as_ref().is_none_or(|v| v.size != frame.size) {
-            self.converter = Some(gpu::Converter::new(&self.device, frame.size, self.config)?);
-        }
-        // SAFETY: MF owns a bounded pool of tracked samples. Releasing our
-        // reference does not recycle NV12 before the encoder releases its copy.
+    fn submit(&mut self, sample: &IMFSample, pts: i64) -> Result<()> {
+        // SAFETY: sample holds an allocator-owned NV12 texture already converted on GPU.
+        // Releasing our reference does not recycle NV12 before the MFT finishes reading it.
         unsafe {
-            let sample = match self.pool.AllocateSample() {
-                Ok(s) => s,
-                Err(e) if e.code() == MF_E_SAMPLEALLOCATOR_EMPTY => return Ok(false),
-                Err(e) => return Err(e),
-            };
-            self.converter.as_mut().unwrap().convert(frame, &sample)?;
-            sample.SetSampleTime(frame.pts)?;
+            sample.SetSampleTime(pts)?;
             sample.SetSampleDuration(self.config.period())?;
             // GOPSize counts frames, so VFR and queue pressure also need a
             // deadline on the WGC presentation clock.
-            if frame.pts >= self.next_key {
-                let api: ICodecAPI = self.transform.cast()?;
-                api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32))
+            if pts >= self.next_key {
+                self.api
+                    .SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32))
                     .inspect_err(|_| eprintln!("ForceKeyFrame"))?;
-                self.next_key = frame.pts + key_interval(self.config);
+                self.next_key = pts + key_interval(self.config);
             }
-            self.transform.ProcessInput(0, &sample, 0)?;
-            Ok(true)
+            self.transform.ProcessInput(0, sample, 0)
         }
+    }
+
+    fn refill_slots(
+        &self,
+        slots: &mut [Option<IMFSample>],
+        free_tx: &SyncSender<Nv12Slot>,
+        ending: bool,
+    ) -> Result<()> {
+        if ending {
+            return Ok(());
+        }
+        for (id, entry) in slots.iter_mut().enumerate() {
+            if entry.is_some() {
+                continue;
+            }
+            // SAFETY: allocator owns NV12 surfaces; we keep `sample` alive on this thread
+            // in `slots[id]` while the producer writes into `texture`.
+            let sample = unsafe {
+                match self.pool.AllocateSample() {
+                    Ok(s) => s,
+                    Err(e) if e.code() == MF_E_SAMPLEALLOCATOR_EMPTY => break,
+                    Err(e) => return Err(e),
+                }
+            };
+            let texture = unsafe {
+                let dx: IMFDXGIBuffer = sample.GetBufferByIndex(0)?.cast()?;
+                let mut raw = std::ptr::null_mut();
+                dx.GetResource(&ID3D11Texture2D::IID, &mut raw)?;
+                let tex = ID3D11Texture2D::from_raw(raw);
+                if dx.GetSubresourceIndex()? != 0 {
+                    return Err(fail("NV12 array no soportado"));
+                }
+                tex
+            };
+            if free_tx.try_send(Nv12Slot { id, texture }).is_ok() {
+                *entry = Some(sample);
+            } else {
+                // Channel full or disconnected; drop sample to return lease immediately.
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn output(&self) -> Result<Option<IMFSample>> {
@@ -222,17 +256,18 @@ impl Hardware {
 }
 
 impl Backend for Hardware {
-    fn run(&mut self, rx: Receiver<Message>, recycle: SyncSender<Option<Frame>>) -> Result<()> {
+    fn run(&mut self, rx: Receiver<Message>, free_tx: SyncSender<Nv12Slot>) -> Result<()> {
         self.listen()?;
         self.message(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING)?;
         self.message(MFT_MESSAGE_NOTIFY_START_OF_STREAM)?;
-        let mut frames: VecDeque<Frame> = VecDeque::with_capacity(SLOTS);
+        let mut slots: Vec<Option<IMFSample>> = vec![None; QUEUE_DEPTH];
+        self.refill_slots(&mut slots, &free_tx, false)?;
+        let mut frames: VecDeque<Frame> = VecDeque::with_capacity(QUEUE_DEPTH);
         let mut pending = VecDeque::with_capacity(32);
         let mut credits = 0usize;
         let mut ending = false;
         let mut draining = false;
         let mut output = mp4::Output::new(self.config);
-        let mut pool_drops = 0;
         let mut stale = 0;
         let mut progress = Instant::now();
         let mut submit_time = Duration::ZERO;
@@ -244,18 +279,24 @@ impl Backend for Hardware {
                 Err(mpsc::RecvTimeoutError::Timeout)
                     if !ending && frames.is_empty() && credits > 0 =>
                 {
+                    self.refill_slots(&mut slots, &free_tx, ending)?;
                     continue;
                 }
                 Err(_) => return Err(fail("Timeout esperando al encoder H.264")),
             };
             match message {
                 Message::Frame(frame) => {
-                    // While awaiting NeedInput, replace stale live frames.
-                    // Offline fixtures retain every submitted frame.
-                    if replace_pending(!frame.offline, frames.back().map(|f| f.pts)) {
-                        recycle
-                            .try_send(frames.pop_back())
-                            .map_err(|_| fail("Reciclado BGRA fallido"))?;
+                    // Keep up to QUEUE_DEPTH pre-converted NV12 frames so WDDM can
+                    // batch multiple VideoProcessorBlts inside one 3D time-slice.
+                    // Only evict stale live frames once full, never dropping PTS=0.
+                    if should_drop_oldest_live(
+                        !frame.offline,
+                        frames.len(),
+                        frames.front().map(|f| f.pts),
+                    ) {
+                        if let Some(old) = frames.pop_front() {
+                            slots[old.slot_id] = None;
+                        }
                         stale += 1;
                     }
                     if credits == 0 && progress.elapsed() > Duration::from_secs(5) {
@@ -295,24 +336,18 @@ impl Backend for Hardware {
                 if pending.len() == 32 {
                     return Err(fail("MFT superó 32 entradas pendientes"));
                 }
+                let sample = slots[frame.slot_id]
+                    .take()
+                    .ok_or_else(|| fail("Slot NV12 sin muestra asociada"))?;
                 let tick = Instant::now();
-                if self.submit(&frame)? {
-                    credits -= 1;
-                    progress = Instant::now();
-                    submit_time += tick.elapsed();
-                    pending.push_back((frame.pts, frame.arrival, Instant::now()));
-                } else {
-                    if frame.offline || frame.pts == 0 {
-                        return Err(fail(
-                            "El pool NV12 no pudo entregar una muestra obligatoria",
-                        ));
-                    }
-                    pool_drops += 1;
-                }
-                recycle
-                    .try_send(Some(frame))
-                    .map_err(|_| fail("Fallo al devolver superficie BGRA"))?;
+                self.submit(&sample, frame.pts)?;
+                drop(sample);
+                credits -= 1;
+                progress = Instant::now();
+                submit_time += tick.elapsed();
+                pending.push_back((frame.pts, frame.arrival, Instant::now()));
             }
+            self.refill_slots(&mut slots, &free_tx, ending)?;
             if ending && frames.is_empty() && !draining {
                 self.message(MFT_MESSAGE_NOTIFY_END_OF_STREAM)?;
                 self.message(MFT_MESSAGE_COMMAND_DRAIN)?;
@@ -324,7 +359,7 @@ impl Backend for Hardware {
             return Err(fail("El MFT perdió entradas durante el drenaje"));
         }
         println!(
-            "Descartes_pool_NV12={pool_drops} descartes_obsoletos={stale} submit={submit_time:?} output={output_time:?} mux={mux_time:?}"
+            "Descartes_obsoletos={stale} process_input={submit_time:?} output={output_time:?} mux={mux_time:?}"
         );
         output.finish()
     }
@@ -334,11 +369,12 @@ impl Backend for Hardware {
 mod tests {
     use super::*;
     #[test]
-    fn backpressure_only_replaces_waiting_live_frames() {
-        assert!(!replace_pending(true, None));
-        assert!(!replace_pending(true, Some(0)));
-        assert!(replace_pending(true, Some(1)));
-        assert!(!replace_pending(false, Some(2)));
+    fn backpressure_only_evicts_full_live_queue() {
+        assert!(!should_drop_oldest_live(true, 0, None));
+        assert!(!should_drop_oldest_live(true, QUEUE_DEPTH - 1, Some(1)));
+        assert!(!should_drop_oldest_live(true, QUEUE_DEPTH, Some(0)));
+        assert!(should_drop_oldest_live(true, QUEUE_DEPTH, Some(1)));
+        assert!(!should_drop_oldest_live(false, QUEUE_DEPTH, Some(2)));
     }
     #[test]
     fn keyframe_deadline_uses_presentation_clock() {

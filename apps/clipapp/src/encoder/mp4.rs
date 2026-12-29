@@ -65,6 +65,8 @@ pub(super) struct Output {
     peak: Duration,
     start: Instant,
     timestamps: Vec<i64>,
+    e2e_samples_us: Vec<u32>,
+    mft_samples_us: Vec<u32>,
     mft_time: Duration,
     mft_peak: Duration,
     implicit_dts: u64,
@@ -72,6 +74,7 @@ pub(super) struct Output {
 
 impl Output {
     pub fn new(config: Config) -> Self {
+        let cap = (config.fps * config.seconds + 1) as usize;
         Self {
             config,
             mux: None,
@@ -83,7 +86,9 @@ impl Output {
             latency: Duration::ZERO,
             peak: Duration::ZERO,
             start: Instant::now(),
-            timestamps: Vec::with_capacity((config.fps * config.seconds + 1) as usize),
+            timestamps: Vec::with_capacity(cap),
+            e2e_samples_us: Vec::with_capacity(cap),
+            mft_samples_us: Vec::with_capacity(cap),
             mft_time: Duration::ZERO,
             mft_peak: Duration::ZERO,
             implicit_dts: 0,
@@ -106,6 +111,10 @@ impl Output {
         }
         self.latency += latency;
         self.peak = self.peak.max(latency);
+        self.e2e_samples_us
+            .push(latency.as_micros().min(u128::from(u32::MAX)) as u32);
+        self.mft_samples_us
+            .push(mft.as_micros().min(u128::from(u32::MAX)) as u32);
         // SAFETY: read metadata and compressed byte count only. Reject any
         // observed reordering even when the driver refuses the B=0 control.
         unsafe {
@@ -154,7 +163,7 @@ impl Output {
         Ok(())
     }
 
-    pub fn finish(self) -> Result<()> {
+    pub fn finish(mut self) -> Result<()> {
         let mux = self
             .mux
             .ok_or_else(|| fail("Sin fotogramas H.264 para finalizar"))?;
@@ -165,9 +174,11 @@ impl Output {
         }
         drop(mux.writer);
         let seconds = self.start.elapsed().as_secs_f64();
+        let (e2e_p50, e2e_p95) = percentiles_ms(&mut self.e2e_samples_us);
+        let (mft_p50, mft_p95) = percentiles_ms(&mut self.mft_samples_us);
         println!("DTS inferidos por orden FIFO={}", self.implicit_dts);
         println!(
-            "H264 salida={} fps_pared={:.2} claves={} bytes={} latencia_ms(media/max)={:.3}/{:.3}",
+            "H264 salida={} fps_pared={:.2} claves={} bytes={} latencia_ms(media/p50/p95/max)={:.3}/{e2e_p50:.3}/{e2e_p95:.3}/{:.3}",
             self.frames,
             self.frames as f64 / seconds,
             self.keys,
@@ -176,7 +187,7 @@ impl Output {
             self.peak.as_secs_f64() * 1000.
         );
         println!(
-            "ProcessInput→salida_ms(media/max)={:.3}/{:.3}",
+            "ProcessInput→salida_ms(media/p50/p95/max)={:.3}/{mft_p50:.3}/{mft_p95:.3}/{:.3}",
             self.mft_time.as_secs_f64() * 1000. / self.frames as f64,
             self.mft_peak.as_secs_f64() * 1000.
         );
@@ -189,6 +200,17 @@ impl Output {
         println!("MP4 verificado: {}", dest.display());
         Ok(())
     }
+}
+
+fn percentiles_ms(samples_us: &mut [u32]) -> (f64, f64) {
+    if samples_us.is_empty() {
+        return (0.0, 0.0);
+    }
+    samples_us.sort_unstable();
+    let n = samples_us.len();
+    let p50 = samples_us[n / 2] as f64 / 1000.0;
+    let p95 = samples_us[(n * 95) / 100] as f64 / 1000.0;
+    (p50, p95)
 }
 
 // The decoder's driver allocations must not persist across capture sessions.

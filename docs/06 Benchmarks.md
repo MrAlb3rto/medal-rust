@@ -91,6 +91,53 @@ En desarrollo se observaron 211/420 y 120,541 ms de latencia media con cola FIFO
 - `--encode-external` con una aplicación WinForms de prueba en proceso distinto, cierre detectado y PASS. 770×464 → 1280×720, 107 entradas, 7 descartes de cadencia, 100 decodificados en 4,4388 s, 22,529 FPS, error PTS máx. 0,0333 ms. CPU acumulada 1,07 %, privada 95,73 MiB y WS 76,25 MiB en última lectura de ClipApp. Archivo `clips/diagnostic-720p30-1798548749539112900.mp4`.
 - Ni la prueba de ventana ni la de patrón cuantifican el impacto de codificar un juego real. No se evaluó visualmente la fidelidad de color o movimiento en un reproductor independiente.
 
+### Auditoría y optimización Fase 02 (Antigravity) · GPU saturada · 29/12/2026
+
+**Diagnóstico del cuello de botella (`RustClient.exe` PID 12620 al `95–99 %` SM / `76–99 %` 3D + `serein.exe` PID 18900 en Video Encode + PCIe Gen 3 ×1, HAGS ausente, plan Alto rendimiento):**
+
+| Experimento aislado (`1080p60`, 15 Mbps) | Resultado | `ProcessInput→Out` (avg / p50 / p95 / max) |
+|---|---|---|
+| `D3D11_QUERY_TIMESTAMP` (n=20) | `CopySubresourceRegion = 0,029 ms`, `VideoProcessorBlt = 0,007 ms` | Espera de reloj en cola 3D WDDM: **`31,703 / 33,829 ms`** |
+| `MODE A: Copy+Blit+MF (p=0)` | 120/120 (`41,1 FPS`) | `22,83 / 32,93 / 41,21 / 44,26 ms` |
+| `MODE B: BlitOnly+MF (p=0)` | 120/120 (`26,7 FPS`) | `37,15 / 39,61 / 43,08 / 44,19 ms` |
+| `MODE C: PreConvNV12+MF (p=0)` | **120/120 (`60,2 FPS`)** | **`1,94 / 1,38 / 4,38 / 21,20 ms`** |
+| `MODE D: BlitOnly+MF (p=-7)` | 120/120 (`28,6 FPS`) | `34,58 / 36,12 / 43,80 / 54,69 ms` |
+| `MODE E: BlitOnly+MF (p=+1)` | 120/120 (`27,2 FPS`) | `36,52 / 37,64 / 43,00 / 54,47 ms` |
+| `PIPE F1: d=1 normal` | 80/180, `drop=99` (`26,7 FPS`) | e2e `58,5 / p95=75,3 ms`, mft `36,9 / p95=43,1 ms` |
+| `PIPE F2: d=3 normal` | 148/180, `drop=30` (`49,0 FPS`) | e2e `51,7 / p95=70,9 ms`, mft `19,6 / p95=41,8 ms` |
+| `PIPE F3: d=3 OPT_SPEED` | 148/180, `drop=29` (`49,6 FPS`) | e2e `53,5 / p95=78,2 ms`, mft `19,7 / p95=40,3 ms` |
+| `PIPE F4: d=3 OPT_SPEED+Flush` | **176/180, `drop=2` (`59,0 FPS`)** | **e2e `25,6 / p95=42,4 ms`, mft `15,6 / p95=40,3 ms`** |
+
+**Conclusión:** el cuello de botella era el **99,89 % de espera en la cola 3D de WDDM** al ejecutar `VideoProcessorBlt` de forma serializada tras `RustClient.exe`, **no** NVENC (`~1,38 ms p50` a `60,2 FPS`), **no** Media Foundation y **no** PCIe Gen 3 ×1. No procede migrar a NVENC directo ni elevar prioridad GPU.
+
+**Comparativa antes (`fabe387`) vs después (NV12 directo + `OPTIMAL_SPEED` + `Flush` + `QUEUE_DEPTH=4`), ambos bajo `96–99 %` GPU:**
+
+| Prueba (`measure-gpu.ps1 -Preset 1080p60`, 7 s) | Antes (`fabe387`, `enc=6%`) | Después (`enc=19%`) | Mejora |
+|---|---:|---:|---:|
+| GPU 3D (PID clipapp) | `0,638 %` | **`0,192 %`** | **−69,9 %** |
+| VRAM dedicada (PID clipapp) | `63,14 MiB` | **`43,82 MiB`** | **−19,32 MiB (−30,6 %)** |
+| VRAM compartida (PID clipapp) | `11,20 MiB` | `11,72 MiB` | `+0,52 MiB` |
+| RAM privada / WS | `139,15 / 65,09 MiB` | **`117,89 / 65,38 MiB`** | **−21,26 MiB (−15,3 %)** |
+| FPS salida (420 entradas) | `232` (`33,14 FPS`) | **`241` (`34,51 FPS`)** | `+1,37 FPS` (con `serein` enc `19 %` vs `6 %`) |
+| `ProcessInput→salida` avg / max | `29,832 / 42,493 ms` | **`28,870 / 44,736 ms`** (`p50=37,38, p95=41,51`) | `−0,96 ms` |
+| Video Encode (PID clipapp) | `3,98 %` | `3,76 %` | equivalente |
+
+| Preset (`--encode-test 15 2 5`, GPU `99 %`) | Antes FPS (`fabe387`) | Después FPS | Antes Privada | Después Privada | `latencia_ms` media/p50/p95/max (después) | `ProcessInput→Out` media/p50/p95/max (después) |
+|---|---:|---:|---:|---:|---|---|
+| `720p30` | `149` (`29,80`) | `147` (`29,40`) | `106,14 MiB` | **`97,52 MiB`** | `81,2 / 71,5 / 171,2 / 191,4` | `28,8 / 37,5 / 40,7 / 42,3` |
+| `720p60` | `159` (`31,80`) | **`173` (`34,60`)** | `107,69 MiB` | **`98,26 MiB`** | `120,9 / 148,2 / 187,0 / 189,8` | `27,9 / 36,5 / 40,0 / 42,8` |
+| `1080p30` | `117` (`23,40`) | **`149` (`29,80`)** | `134,87 MiB` | **`117,35 MiB`** | `81,9 / 74,9 / 158,6 / 187,6` | `31,6 / 37,0 / 41,2 / 44,3` |
+| `1080p60` | `117` (`23,40`) | **`154` (`30,80`)** | `137,17 MiB` | **`117,17 MiB`** | `149,4 / 173,3 / 191,0 / 252,8` | `33,2 / 38,0 / 41,2 / 120,1` |
+
+- **Pruebas adicionales post-optimización:**
+  - `--encode-fixture` ×4 (`720p30`, `720p60`, `1080p30`, `1080p60`): todos `90/90` o `180/180`, `3,0000 s`, error PTS **`0`**, claves exactas `[0, 60]` / `[0, 120]`, `blit_flush = 19,3–35,4 ms`.
+  - `--encode-test 720p30 5 1 3`: `90/90`, `3,0000 s`, claves `[0, 30, 60]`, error PTS `0`.
+  - `--self-test`: `PASS`, `handles=464` constantes.
+  - `--encode-window` (`626×353 → 786×443 → 1080p60`): `PASS`, `0` descartes de cola/obsoletos, `latencia_ms 22,1/22,8/40,1/40,8`, `privada=110,54 MiB`, `handles=639`, error PTS `0,0164 ms`.
+  - `--encode-external` (WinForms `770×464 → 720p30`): `PASS`, `0` descartes de cola/obsoletos, `latencia_ms 21,6/21,5/40,3/54,2`, `privada=93,46 MiB`, `WS=72,16 MiB`, `CPU=0,95 %`, `handles=635`, error PTS `0,0331 ms`.
+- **Nota de latencia:** con `QUEUE_DEPTH = 4` y GPU saturada por debajo de 60 FPS reales, la cola absorbe hasta 4 frames (`~120–149 ms` e2e en `60 FPS`). Evaluar `QUEUE_DEPTH = 2–3` o política de descarte adaptativo en Fase 03/10 según se priorice throughput frente a latencia de codificación.
+- **Nota de pruebas pendientes:** `1080p60` con GPU despejada, juego real (sin/con captura/con encoder y 1 % lows), estabilidad de codificación ≥30 min y verificación visual de color en reproductor independiente siguen pendientes.
+
 ## Objetivos para pruebas posteriores
 
 Los objetivos son provisionalmente <3% CPU y <3% pérdida de FPS durante captura hardware, y memoria de proceso <150 MiB en preset 1080p60/30 s; no son resultados ni promesas. La memoria depende directamente del bitrate y la duración.
