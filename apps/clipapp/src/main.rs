@@ -99,7 +99,22 @@ fn main() -> Result<()> {
         let _mf = encoder::Runtime::new()?;
         return encoder::list();
     }
-    let (mode, config, replay_secs) = match args.as_slice() {
+    if let [arg, rest @ ..] = args.as_slice()
+        && arg == "--hotkey-test"
+    {
+        let spec = match rest {
+            [] => clip_core::hotkey::Hotkey::default(),
+            [raw] => {
+                clip_core::hotkey::Hotkey::parse(&raw.to_string_lossy()).map_err(|m| fail(&m))?
+            }
+            _ => return Err(fail("Uso: --hotkey-test [COMBINACION]")),
+        };
+        let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
+        platform()?;
+        return desktop::self_test_hotkey(spec);
+    }
+    let (args_clean, hotkey_opt) = extract_hotkey_flag(&args)?;
+    let (mode, config, replay_secs) = match args_clean.as_slice() {
         [arg, options @ ..] if arg == "--replay-pick" => {
             let (cfg, clip_s, _) = parse_replay_args(options, false)?;
             (Mode::Pick, Some(cfg), Some(clip_s))
@@ -139,7 +154,31 @@ fn main() -> Result<()> {
     let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
     platform()?;
     let _mf = config.map(|_| encoder::Runtime::new()).transpose()?;
-    diagnose(mode, config, replay_secs)
+    diagnose(mode, config, replay_secs, hotkey_opt)
+}
+
+fn extract_hotkey_flag(
+    args: &[std::ffi::OsString],
+) -> Result<(Vec<std::ffi::OsString>, Option<clip_core::hotkey::Hotkey>)> {
+    let mut clean = Vec::with_capacity(args.len());
+    let mut hotkey = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--hotkey" {
+            if hotkey.is_some() {
+                return Err(fail("Flag --hotkey duplicado"));
+            }
+            let raw = iter
+                .next()
+                .ok_or_else(|| fail("Falta valor para --hotkey (ej. Ctrl+Alt+F8)"))?;
+            let parsed =
+                clip_core::hotkey::Hotkey::parse(&raw.to_string_lossy()).map_err(|m| fail(&m))?;
+            hotkey = Some(parsed);
+        } else {
+            clean.push(arg.clone());
+        }
+    }
+    Ok((clean, hotkey))
 }
 
 fn parse_replay_args(
@@ -190,7 +229,7 @@ fn parse_replay_args(
 
 fn help() {
     println!(
-        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. Esc o clic derecho para salir.\nSin audio. Solo los modos --encode-* y --replay-* escriben vídeo.\n  --encoders       Enumerar MFT H.264 hardware\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\n  --replay-test    Búfer circular GPU y exportación MP4 sin recodificar [preset] [Mbps] [GOP_s] [clip_s] [run_s]\n  --replay-pick    Captura en búfer circular en RAM (128 MiB). S o F8 (enfocado) guarda los últimos clip_s\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6 (replay: clip 30 s). Archivos en clips/.",
+        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. Esc o clic derecho para salir.\nSin audio. Solo los modos --encode-* y --replay-* escriben vídeo.\n  --encoders       Enumerar MFT H.264 hardware\n  --hotkey-test    Probar registro, conflicto y liberación de atajo global [COMBINACION]\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\n  --replay-test    Búfer circular GPU y exportación MP4 sin recodificar [preset] [Mbps] [GOP_s] [clip_s] [run_s]\n  --replay-pick    Captura en RAM (128 MiB). Atajo global (por defecto Ctrl+Alt+F8, editable con --hotkey)\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6 (replay: clip 30 s, --hotkey Ctrl+Alt+F8). Archivos en clips/.",
         clip_core::APP_NAME
     );
 }
@@ -256,7 +295,15 @@ enum Mode {
     TimedWindow,
 }
 
-fn diagnose(mode: Mode, config: Option<encoder::Config>, replay_secs: Option<u32>) -> Result<()> {
+const HOTKEY_ID: i32 = 1;
+const HOTKEY_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(250);
+
+fn diagnose(
+    mode: Mode,
+    config: Option<encoder::Config>,
+    replay_secs: Option<u32>,
+    hotkey_opt: Option<clip_core::hotkey::Hotkey>,
+) -> Result<()> {
     let test = mode == Mode::Probe;
     let owner = Window::owner(config.is_some())?;
     let mut fixture = None;
@@ -283,15 +330,22 @@ fn diagnose(mode: Mode, config: Option<encoder::Config>, replay_secs: Option<u32
         };
         (None, item)
     };
-    let replay_handle = match (config, replay_secs) {
+    let (replay_handle, global_hotkey) = match (config, replay_secs) {
         (Some(cfg), Some(secs)) => {
+            let spec = hotkey_opt.unwrap_or_default();
+            let hk = desktop::GlobalHotkey::register(&owner, HOTKEY_ID, spec)?;
             println!(
-                "Replay activo: últimos {secs} s en RAM (presupuesto 128 MiB). Pulsa S o F8 (enfocado) para guardar un clip sin recodificar."
+                "Replay activo: últimos {secs} s en RAM (128 MiB). Atajo global: '{}' (MOD_NOREPEAT). También S o F8 enfocado.",
+                hk.spec()
             );
-            Some(encoder::ReplayHandle::default_budget(secs, cfg.fps())?)
+            (
+                Some(encoder::ReplayHandle::default_budget(secs, cfg.fps())?),
+                Some(hk),
+            )
         }
-        _ => None,
+        _ => (None, None),
     };
+    let mut last_save: Option<Instant> = None;
     let exporter = if replay_handle.is_some() {
         Some(encoder::ReplayExporter::start()?)
     } else {
@@ -387,24 +441,40 @@ fn diagnose(mode: Mode, config: Option<encoder::Config>, replay_secs: Option<u32
                 }
                 return Ok(());
             }
-            Event::Save => {
+            Event::Save | Event::Hotkey(HOTKEY_ID) => {
+                if matches!(event, Event::Hotkey(_))
+                    && last_save.is_some_and(|t| t.elapsed() < HOTKEY_COOLDOWN)
+                {
+                    continue;
+                }
                 if let (Some(handle), Some(exp), Some(secs)) =
                     (&replay_handle, &exporter, replay_secs)
                 {
+                    last_save = Some(Instant::now());
+                    let t0 = Instant::now();
+                    let label = match (&event, &global_hotkey) {
+                        (Event::Hotkey(_), Some(hk)) => format!("Atajo '{}'", hk.spec()),
+                        _ => "Tecla local".to_owned(),
+                    };
                     match handle.snapshot(secs) {
                         Some(snap) => {
+                            let frames = snap.packets.len();
+                            let dur = snap.actual_duration_ticks as f64 / 10_000_000.0;
                             let trunc = if snap.truncated {
                                 " (historial parcial)"
                             } else {
                                 ""
                             };
                             if let Err(e) = exp.save(snap, secs) {
-                                eprintln!("No se pudo encolar clip: {e}");
+                                eprintln!("{label}: no se pudo encolar clip: {e}");
                             } else {
-                                println!("Guardando clip de los últimos {secs} s{trunc}...");
+                                println!(
+                                    "{label} -> snapshot encolado en {:.3} ms ({frames} frames, {dur:.2}s{trunc})",
+                                    t0.elapsed().as_secs_f64() * 1000.0
+                                );
                             }
                         }
-                        None => println!("Búfer de replay aún sin keyframe para guardar."),
+                        None => println!("{label}: búfer de replay aún sin keyframe."),
                     }
                 }
                 continue;

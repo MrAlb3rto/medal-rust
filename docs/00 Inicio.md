@@ -24,7 +24,8 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[09 Decisiones/ADR-004 Encoder H264]]
 - [[10 Fases/Fase 02 - Codificacion]]
 - [[10 Fases/Fase 03 - Replay Buffer]]
+- [[10 Fases/Fase 04 - Atajo Global]]
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-Probar `--replay-pick 1080p60 15 2 30` en juego real y validar estabilidad con búfer lleno según [[10 Fases/Fase 03 - Replay Buffer]].
+Probar el atajo global `Ctrl+Alt+F8` dentro de un juego real según [[10 Fases/Fase 04 - Atajo Global]].

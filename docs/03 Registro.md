@@ -122,5 +122,23 @@
   - Regresiones `--self-test` y `--encode-test 720p30 5 1 3`: ambos `EXIT=0`.
 - Pendiente: `--replay-pick` interactivo en juego real, reproducción externa, prueba de 30 min con búfer lleno y Fase 04 (hotkeys globales).
 
+## 29/12/2026 — Sesión 9 · Antigravity · main · Fase 04 Atajo global (Primer MVP técnico)
+
+- Alberto confirmó que `--replay-pick` generó clips correctamente usando `S` y `F8`. Base `7cbe1b9`.
+- Archivos creados/modificados:
+  - `crates/clip-core/src/hotkey.rs` (nuevo) y `crates/clip-core/src/lib.rs`: `Hotkey`, `Modifiers`, `DEFAULT_HOTKEY = "Ctrl+Alt+F8"`, `MOD_NOREPEAT = 0x4000`, parser estricto y `Display`.
+  - `apps/clipapp/Cargo.toml`: habilitada feature `Win32_UI_Input_KeyboardAndMouse` del mismo crate `windows` (0 dependencias externas nuevas).
+  - `apps/clipapp/src/desktop.rs`: `GlobalHotkey` RAII (`RegisterHotKey`/`UnregisterHotKey`), traducción de `0x80070581` (`ERROR_HOTKEY_ALREADY_REGISTERED`), `Event::Hotkey(i32)` y `self_test_hotkey`.
+  - `apps/clipapp/src/main.rs`: flag `--hotkey <COMBINACION>` en `--replay-pick`, cooldown `250 ms`, medición `atajo → snapshot encolado` en ms y comando `--hotkey-test`.
+  - Docs actualizados: `00 Inicio`, `01 Estado`, `02 Roadmap`, `03 Registro` y nueva ficha `10 Fases/Fase 04 - Atajo Global.md`.
+- Resultados reales:
+  - `cargo fmt --all -- --check`: OK.
+  - `cargo check --workspace --all-targets --locked --offline`: OK.
+  - `cargo test --workspace --locked --offline`: **30/30 OK** (`10` en `clip-core`, `20` en `clipapp`).
+  - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`: OK (0 avisos).
+  - `cargo build --release --locked --offline`: OK (`759 808` bytes).
+  - `--hotkey-test` (`Ctrl+Alt+F8`) y `--hotkey-test Alt+F9`: **PASS**, conflicto `0x80070581` detectado y liberado al salir. `--hotkey-test Ctrl+BadKey`: rechazado con `EXIT=1`.
+- Pendiente: validación interactiva de `Ctrl+Alt+F8` y pulsación mantenida dentro de un videojuego real, estabilidad ≥30 min y comparativa FPS.
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

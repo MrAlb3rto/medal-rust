@@ -1,5 +1,6 @@
 //! Shared platform-independent application definitions.
 
+pub mod hotkey;
 pub mod replay;
 
 pub const APP_NAME: &str = "ClipApp";

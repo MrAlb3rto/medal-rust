@@ -9,6 +9,7 @@ use windows::{
             LibraryLoader::GetModuleHandleW, WinRT::Graphics::Capture::IGraphicsCaptureItemInterop,
         },
         UI::{
+            Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey},
             Shell::{
                 IInitializeWithWindow, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
                 NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -140,6 +141,7 @@ pub enum Event {
     Animate,
     Toggle,
     Save,
+    Hotkey(i32),
     SourceClosed,
     PickDone,
     Exit,
@@ -159,6 +161,7 @@ pub fn next(owner: &Window) -> Result<Event> {
             match (msg.message, msg.wParam.0, msg.lParam.0 as u32) {
                 (WM_TIMER, TICK, _) => return Ok(Event::Tick),
                 (WM_TIMER, ANIMATE, _) => return Ok(Event::Animate),
+                (WM_HOTKEY, id, _) => return Ok(Event::Hotkey(id as i32)),
                 (SOURCE_CLOSED, _, _) => return Ok(Event::SourceClosed),
                 (PICK_DONE, _, _) => return Ok(Event::PickDone),
                 (WM_KEYDOWN, 0x20, flags) if flags & (1 << 30) == 0 => return Ok(Event::Toggle),
@@ -353,6 +356,75 @@ const HRESULT_FROM_WIN32_CANCELLED: windows::core::HRESULT =
 
 fn is_picker_cancelled(code: windows::core::HRESULT) -> bool {
     code == S_OK || code == E_ABORT || code == HRESULT_FROM_WIN32_CANCELLED
+}
+
+const HRESULT_HOTKEY_CONFLICT: windows::core::HRESULT =
+    windows::core::HRESULT::from_components(1, 7, ERROR_HOTKEY_ALREADY_REGISTERED.0);
+
+/// RAII guard for a Win32 global hotkey (`MOD_NOREPEAT` always enabled).
+/// Always drops before the owner `Window` so `UnregisterHotKey` runs on a live HWND.
+pub struct GlobalHotkey {
+    hwnd: HWND,
+    id: i32,
+    spec: clip_core::hotkey::Hotkey,
+}
+
+impl GlobalHotkey {
+    pub fn register(owner: &Window, id: i32, spec: clip_core::hotkey::Hotkey) -> Result<Self> {
+        let flags = HOT_KEY_MODIFIERS(spec.modifiers.win32_flags());
+        // SAFETY: `owner.0` is a live top-level HWND created on this STA thread.
+        unsafe {
+            RegisterHotKey(Some(owner.0), id, flags, spec.vk).map_err(|e| {
+                if e.code() == HRESULT_HOTKEY_CONFLICT {
+                    Error::new(
+                        e.code(),
+                        format!(
+                            "El atajo '{spec}' ya está registrado por otra aplicación. Elige otro con --hotkey."
+                        ),
+                    )
+                } else {
+                    Error::new(e.code(), format!("No se pudo registrar '{spec}': {e}"))
+                }
+            })?;
+        }
+        Ok(Self {
+            hwnd: owner.0,
+            id,
+            spec,
+        })
+    }
+
+    pub fn spec(&self) -> clip_core::hotkey::Hotkey {
+        self.spec
+    }
+}
+
+impl Drop for GlobalHotkey {
+    fn drop(&mut self) {
+        // SAFETY: balances a successful `RegisterHotKey` on the owner thread.
+        if let Err(e) = unsafe { UnregisterHotKey(Some(self.hwnd), self.id) } {
+            eprintln!("UnregisterHotKey '{}': {e}", self.spec);
+        }
+    }
+}
+
+/// Verifies registration, duplicate-conflict detection, and clean unregistration
+/// of a global hotkey without starting capture or encoding.
+pub fn self_test_hotkey(spec: clip_core::hotkey::Hotkey) -> Result<()> {
+    let owner = Window::owner(false)?;
+    let primary = GlobalHotkey::register(&owner, 1, spec)?;
+    match GlobalHotkey::register(&owner, 2, spec) {
+        Ok(_) => return Err(crate::fail("No se detectó el conflicto de atajo duplicado")),
+        Err(e) if e.code() == HRESULT_HOTKEY_CONFLICT => {
+            println!("Conflicto detectado correctamente: {e}");
+        }
+        Err(e) => return Err(e),
+    }
+    drop(primary);
+    // Confirm the OS released the hotkey after Drop.
+    let _reacquired = GlobalHotkey::register(&owner, 1, spec)?;
+    println!("PASS: registro, detección de conflicto y liberación de '{spec}'.");
+    Ok(())
 }
 
 pub struct Tray(NOTIFYICONDATAW);

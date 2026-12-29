@@ -5,8 +5,8 @@
 | 00 | Entorno + vault + Git | build/fmt/test/clippy, arranque y repo privado sincronizado | Privacidad y permisos confirmados por API, main remoto en a530556 antes del hito |
 | 01 | Captura WGC/D3D11 | Selección, frames, tiempos, ciclo de vida y estabilidad | Aceptación funcional del usuario 10/10. Recuperación física y medidas ampliadas pendientes |
 | 02 | Encoder H.264 hardware | Detectar y probar MFT hardware; generar stream válido; fallback explícito | Funcional (2 min OK en juego real). 30 min y comparativa FPS pendientes |
-| 03 | Replay buffer y MP4 | Guardar 15/30/60 s o duración personalizada con memoria acotada; exportar sin recodificar vídeo | Implementado y validado sintéticamente (`--replay-test` PASS). Pendientes `--replay-pick` en juego y 30 min |
-| 04 | Atajo global | Capturar al pulsar hotkey configurable; no duplicar por mantener tecla; respuesta rápida | Pendiente |
+| 03 | Replay buffer y MP4 | Guardar 15/30/60 s o duración personalizada con memoria acotada; exportar sin recodificar vídeo | Validado en uso real por Alberto (`S`/`F8`). Estabilidad 30 min pendiente |
+| 04 | Atajo global | Capturar al pulsar hotkey configurable; no duplicar por mantener tecla; respuesta rápida | Implementado (`Ctrl+Alt+F8`, `--hotkey`, `MOD_NOREPEAT`, `--hotkey-test` PASS). Pendiente prueba dentro de juego |
 | 05 | Audio | Audio de juego/proceso y micrófono opcional (apagado por defecto); sincronía audio/vídeo comprobada | Pendiente |
 | 06 | Gestión de sesión | Elegir ventana, detección opcional, exigir selección si duda; pausa y recuperación | Pendiente |
 | 07 | Bandeja y configuración | Apariencia original; cerrar/ocultar a bandeja, restaurar, guardar config, salir de verdad | Pendiente |
