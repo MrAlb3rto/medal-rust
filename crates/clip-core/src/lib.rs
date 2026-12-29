@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod hotkey;
 pub mod replay;
+pub mod session;
 
 pub const APP_NAME: &str = "ClipApp";
 pub const DEFAULT_REPLAY_SECONDS: u32 = 30;

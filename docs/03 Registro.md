@@ -159,5 +159,27 @@
   - `--audio-test 4`: `EXIT=0`, `118` frames H.264 `720p30` (`4,0000 s`, error PTS `0`) + `188` bloques AAC-LC (`4,0107 s`, pico `8656/32767`, `EOS=true`), **desfase A/V `10,67 ms`**.
 - Pendiente: prueba real en juego con `--audio` y `--audio --mic`, loopback por proceso (aislar de Discord/Spotify), nombres amigables en UI (Fase 07), estabilidad ≥30 min y comparativa FPS.
 
+## 29/12/2026 — Sesión 11 · Antigravity · main · Fase 06 Gestión de sesión
+
+- Alberto confirmó que Fase 05 funciona en juego real (audio del juego y micrófono). Base `b6c82a8`.
+- Archivos creados/modificados:
+  - `crates/clip-core/src/session.rs` (nuevo) y `crates/clip-core/src/lib.rs`: `SessionState`, `SessionEvent`, `transition()`, `MAX_DEVICE_RESETS`, `recovery_backoff_ms()`, `should_retry_recovery()`, `WindowCandidate`, `MatchOutcome`, `resolve_candidates()` y `is_capturable_window_filter()`.
+  - `apps/clipapp/src/session.rs` (nuevo): `list_windows()` (máx. 256 ventanas, solo nombre base `.exe`), `print_windows()` (`--windows`), `create_item_for_window()` y `resolve_source()` (exige selector manual ante ambigüedad o 0 coincidencias).
+  - `apps/clipapp/src/capture.rs`: política de recuperación compartida desde `clip-core` y campo `Stats::recovering`.
+  - `apps/clipapp/src/desktop.rs`: `WindowMode` (`Inspect`/`Encode`/`Replay`), tecla `N` (`Event::ChangeSource`) y `Tray::set_state(SessionState)`.
+  - `apps/clipapp/src/main.rs`: `CliFlags`, `--windows`, `--match <texto>`, permanencia en `SourceClosed` en `--replay-pick`, cambio de fuente en vivo conservando estado si se cancela y telemetría silenciosa cuando no hay fuente activa.
+  - Docs actualizados: `00 Inicio`, `01 Estado`, `02 Roadmap`, `03 Registro` y nueva ficha `10 Fases/Fase 06 - Gestion de Sesion.md`.
+- Cero dependencias externas y cero features nuevas en `Cargo.toml`.
+- Resultados reales:
+  - `cargo fmt --all -- --check`: OK.
+  - `cargo check --workspace --all-targets --locked --offline`: OK.
+  - `cargo test --workspace --locked --offline`: **37/37 OK** (`17` en `clip-core`, `20` en `clipapp`).
+  - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`: OK (0 avisos).
+  - `cargo build --release --locked --offline`: OK (`875 008` bytes).
+  - `--windows`: `EXIT=0` (10 ventanas capturables filtradas y ordenadas).
+  - `--hotkey-test`: `EXIT=0`, **PASS**.
+  - `--self-test`: `EXIT=0`, **PASS** (`122` frames antes de pausa, `78` tras reanudar, `0` `fmt_err`, `0` `resets`, `449` handles).
+- Pendiente: validación manual de `--match` (único/ambiguo), tecla `N` (cancelar/cambiar) y cierre de fuente en `--replay-pick`, además de recuperación TDR física, estabilidad ≥30 min y comparativa FPS.
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

@@ -52,7 +52,7 @@ use windows::{
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const BUFFERS: i32 = 2;
-const MAX_DEVICE_RESETS: u64 = 3;
+const MAX_DEVICE_RESETS: u64 = clip_core::session::MAX_DEVICE_RESETS as u64;
 const MINIMIZED_POLL: Duration = Duration::from_millis(250);
 const HEALTH_POLL: Duration = Duration::from_secs(1);
 
@@ -67,6 +67,7 @@ pub struct Stats {
     pub resizes: u64,
     pub format_mismatches: u64,
     pub device_resets: u64,
+    pub recovering: bool,
     pub wake_spurious: u64,
     pub last_pts: Option<i64>,
     pub regressions: u64,
@@ -364,11 +365,7 @@ fn wait_for_valid_size(
 }
 
 fn reset_backoff(attempt: u64) -> Duration {
-    match attempt {
-        1 => Duration::from_millis(200),
-        2 => Duration::from_millis(500),
-        _ => Duration::from_millis(1000),
-    }
+    Duration::from_millis(clip_core::session::recovery_backoff_ms(attempt as u32))
 }
 
 fn run(
@@ -400,9 +397,13 @@ fn run(
             Err(e)
                 if !state.stopping()
                     && is_device_lost(e.code())
-                    && stats.device_resets < MAX_DEVICE_RESETS =>
+                    && clip_core::session::should_retry_recovery(
+                        stats.device_resets as u32,
+                        clip_core::session::MAX_DEVICE_RESETS,
+                    ) =>
             {
                 stats.device_resets += 1;
+                stats.recovering = true;
                 eprintln!(
                     "Dispositivo gráfico perdido ({e}). Reintento {}/{MAX_DEVICE_RESETS}...",
                     stats.device_resets
@@ -440,6 +441,7 @@ fn run_session(
         .transpose()?;
     let pool = Pool::CreateFreeThreaded(&device, FORMAT, BUFFERS, stats.size)?;
     let session = pool.CreateCaptureSession(item)?;
+    stats.recovering = false;
     state.publish(*stats);
     let mut arrived = None;
     let tx_cb = tx.clone();

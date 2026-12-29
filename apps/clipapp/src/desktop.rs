@@ -140,12 +140,19 @@ pub enum Event {
     Tick,
     Animate,
     Toggle,
+    ChangeSource,
     Save,
     Hotkey(i32),
     SourceClosed,
     PickDone,
     Exit,
     Other,
+}
+
+pub enum WindowMode {
+    Inspect,
+    Encode,
+    Replay,
 }
 
 pub fn next(owner: &Window) -> Result<Event> {
@@ -165,6 +172,9 @@ pub fn next(owner: &Window) -> Result<Event> {
                 (SOURCE_CLOSED, _, _) => return Ok(Event::SourceClosed),
                 (PICK_DONE, _, _) => return Ok(Event::PickDone),
                 (WM_KEYDOWN, 0x20, flags) if flags & (1 << 30) == 0 => return Ok(Event::Toggle),
+                (WM_KEYDOWN, 0x4e, flags) if flags & (1 << 30) == 0 => {
+                    return Ok(Event::ChangeSource);
+                }
                 (WM_KEYDOWN, 0x53 | 0x77, flags) if flags & (1 << 30) == 0 => {
                     return Ok(Event::Save);
                 }
@@ -196,7 +206,20 @@ impl Drop for Window {
 }
 
 impl Window {
-    pub fn owner(recording: bool) -> Result<Self> {
+    pub fn owner(mode: WindowMode) -> Result<Self> {
+        let banner = match mode {
+            WindowMode::Inspect => {
+                w!(
+                    "Espacio: pausa / reanuda     Esc: salir\nMétricas en consola. No se guarda vídeo."
+                )
+            }
+            WindowMode::Encode => w!(
+                "MP4 local sin audio. Espacio: pausa / reanuda.\nEsc o X: finalizar y guardar. Espera la verificación en consola."
+            ),
+            WindowMode::Replay => w!(
+                "Replay activo. Atajo global o S/F8: guardar clip.\nEspacio: pausa/reanuda · N: cambiar fuente · Esc: salir."
+            ),
+        };
         // SAFETY: class name is static, system cursor/brush are shared, callback
         // has Win32 ABI. Child is owned and destroyed by the top-level window.
         unsafe {
@@ -228,19 +251,11 @@ impl Window {
             CreateWindowExW(
                 Default::default(),
                 w!("STATIC"),
-                if recording {
-                    w!(
-                        "MP4 local sin audio. Espacio para pausar o reanudar.\nEsc o X para finalizar y guardar. Espera la verificación en consola."
-                    )
-                } else {
-                    w!(
-                        "Espacio: pausa / reanuda     Esc: salir\nMétricas en consola. No se guarda vídeo."
-                    )
-                },
+                banner,
                 WS_CHILD | WS_VISIBLE,
                 16,
                 16,
-                420,
+                430,
                 58,
                 Some(owner.0),
                 None,
@@ -411,7 +426,7 @@ impl Drop for GlobalHotkey {
 /// Verifies registration, duplicate-conflict detection, and clean unregistration
 /// of a global hotkey without starting capture or encoding.
 pub fn self_test_hotkey(spec: clip_core::hotkey::Hotkey) -> Result<()> {
-    let owner = Window::owner(false)?;
+    let owner = Window::owner(WindowMode::Inspect)?;
     let primary = GlobalHotkey::register(&owner, 1, spec)?;
     match GlobalHotkey::register(&owner, 2, spec) {
         Ok(_) => return Err(crate::fail("No se detectó el conflicto de atajo duplicado")),
@@ -439,27 +454,52 @@ impl Tray {
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             ..Default::default()
         });
-        tray.update(false, true)?;
+        tray.update(clip_core::session::SessionState::Active, true)?;
         Ok(tray)
     }
 
-    pub fn status(&mut self, paused: bool) -> Result<()> {
-        self.update(paused, false)
+    pub fn set_state(&mut self, state: clip_core::session::SessionState) -> Result<()> {
+        self.update(state, false)
     }
 
-    fn update(&mut self, paused: bool, initial: bool) -> Result<()> {
-        let (title, tip, icon): (PCWSTR, _, _) = if paused {
-            (
-                w!("ClipApp · Pausada"),
-                "ClipApp · Pausada · Clic para reanudar · Derecho para salir",
+    fn update(&mut self, state: clip_core::session::SessionState, initial: bool) -> Result<()> {
+        use clip_core::session::SessionState;
+        let (title, tip, icon): (PCWSTR, String, PCWSTR) = match state {
+            SessionState::NoSource => (
+                w!("ClipApp · Sin fuente"),
+                "ClipApp · Sin fuente · Clic para elegir ventana · Derecho para salir".into(),
                 IDI_WARNING,
-            )
-        } else {
-            (
+            ),
+            SessionState::Active => (
                 w!("ClipApp · Captura activa"),
-                "ClipApp · Captura activa · Clic para pausar · Derecho para salir",
+                "ClipApp · Captura activa · Clic para pausar · Derecho para salir".into(),
                 IDI_APPLICATION,
-            )
+            ),
+            SessionState::Paused => (
+                w!("ClipApp · Pausada"),
+                "ClipApp · Pausada · Clic para reanudar · Derecho para salir".into(),
+                IDI_WARNING,
+            ),
+            SessionState::SourceClosed => (
+                w!("ClipApp · Fuente cerrada"),
+                "ClipApp · Fuente cerrada · Clic para elegir otra · Derecho para salir".into(),
+                IDI_WARNING,
+            ),
+            SessionState::Recovering {
+                attempt,
+                max_attempts,
+            } => (
+                w!("ClipApp · Recuperando"),
+                format!(
+                    "ClipApp · Recuperando GPU ({attempt}/{max_attempts}) · Derecho para salir"
+                ),
+                IDI_WARNING,
+            ),
+            SessionState::Error => (
+                w!("ClipApp · Error"),
+                "ClipApp · Error · Clic para elegir fuente · Derecho para salir".into(),
+                IDI_ERROR,
+            ),
         };
         self.0.szTip.fill(0);
         let max_units = self.0.szTip.len().saturating_sub(1);

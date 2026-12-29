@@ -1,6 +1,6 @@
 # Fase 05 — Audio (WASAPI + AAC-LC)
 
-29/12/2026 · Implementación y prueba end-to-end A/V completadas (`--audio-test 4`, desfase **10,67 ms**). **Pendiente prueba interactiva real con juego (`--audio` y `--mic` opcional).**
+29/12/2026 · Implementación, prueba end-to-end A/V (`--audio-test 4`, desfase **10,67 ms**) y **prueba real en juego validadas por Alberto** (se escucha el juego y el micrófono).
 
 ## Principios de consentimiento y arquitectura
 
@@ -41,6 +41,6 @@
 
 ## Pendiente antes de cerrar Fase 05
 
-- [ ] Probar `--replay-pick ... --audio` y `--audio --mic` en juego real y comprobar sincronía auditiva (golpes/disparos/voz) en reproductor externo.
+- [x] Probar `--replay-pick ... --audio` y `--audio --mic` en juego real y comprobar sincronía auditiva (golpes/disparos/voz) en reproductor externo. (Confirmado por Alberto: se escucha el juego y su micrófono.)
 - [ ] Valorar captura de audio **por proceso** (`PROCESS_LOOPBACK_PARAMS` de Windows 11) frente a loopback de sistema completo para aislar el juego de Discord/Spotify (limitación documentada).
 - [ ] Nombres legibles de dispositivos en `--audio-devices` (actualmente muestra IDs WASAPI; se añadirá `Win32_UI_Shell_PropertiesSystem` al crear la UI de Fase 07).

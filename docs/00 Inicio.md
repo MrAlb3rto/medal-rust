@@ -26,7 +26,8 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[10 Fases/Fase 03 - Replay Buffer]]
 - [[10 Fases/Fase 04 - Atajo Global]]
 - [[10 Fases/Fase 05 - Audio]]
+- [[10 Fases/Fase 06 - Gestion de Sesion]]
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-Probar `--replay-pick 1080p60 15 2 30 --audio` (y opcional `--mic`) en juego real según [[10 Fases/Fase 05 - Audio]].
+Probar `--windows`, `--match` (único y ambiguo), tecla `N` y cierre de fuente en `--replay-pick` según [[10 Fases/Fase 06 - Gestion de Sesion]].

@@ -6,9 +6,11 @@ mod capture;
 mod desktop;
 mod encoder;
 mod metrics;
+mod session;
 
 use capture::Capture;
-use desktop::{Event, Tray, Window};
+use clip_core::session::{SessionEvent, SessionState, TransitionOutcome, transition};
+use desktop::{Event, Tray, Window, WindowMode};
 use metrics::Report;
 use std::time::Instant;
 use windows::{
@@ -114,6 +116,11 @@ fn main() -> Result<()> {
         platform()?;
         return desktop::self_test_hotkey(spec);
     }
+    if matches!(args.as_slice(), [arg] if arg == "--windows") {
+        let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
+        platform()?;
+        return session::print_windows();
+    }
     if matches!(args.as_slice(), [arg] if arg == "--audio-devices") {
         let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
         platform()?;
@@ -137,8 +144,8 @@ fn main() -> Result<()> {
         let _mf = encoder::Runtime::new()?;
         return encoder::audio_av_test(secs);
     }
-    let (args_clean, hotkey_opt, audio_opts) = extract_flags(&args)?;
-    let (mode, config, replay_secs) = match args_clean.as_slice() {
+    let flags = extract_flags(&args)?;
+    let (mode, config, replay_secs) = match flags.args.as_slice() {
         [arg, options @ ..] if arg == "--replay-pick" => {
             let (cfg, clip_s, _) = parse_replay_args(options, false)?;
             (Mode::Pick, Some(cfg), Some(clip_s))
@@ -178,19 +185,28 @@ fn main() -> Result<()> {
     let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
     platform()?;
     let _mf = config.map(|_| encoder::Runtime::new()).transpose()?;
-    diagnose(mode, config, replay_secs, hotkey_opt, audio_opts)
+    diagnose(
+        mode,
+        config,
+        replay_secs,
+        flags.hotkey,
+        flags.audio,
+        flags.match_hint,
+    )
 }
 
-fn extract_flags(
-    args: &[std::ffi::OsString],
-) -> Result<(
-    Vec<std::ffi::OsString>,
-    Option<clip_core::hotkey::Hotkey>,
-    audio::AudioOptions,
-)> {
+struct CliFlags {
+    args: Vec<std::ffi::OsString>,
+    hotkey: Option<clip_core::hotkey::Hotkey>,
+    audio: audio::AudioOptions,
+    match_hint: Option<String>,
+}
+
+fn extract_flags(args: &[std::ffi::OsString]) -> Result<CliFlags> {
     let mut clean = Vec::with_capacity(args.len());
     let mut hotkey = None;
     let mut audio_opts = audio::AudioOptions::default();
+    let mut match_hint = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "--hotkey" {
@@ -203,6 +219,18 @@ fn extract_flags(
             let parsed =
                 clip_core::hotkey::Hotkey::parse(&raw.to_string_lossy()).map_err(|m| fail(&m))?;
             hotkey = Some(parsed);
+        } else if arg == "--match" {
+            if match_hint.is_some() {
+                return Err(fail("Flag --match duplicado"));
+            }
+            let raw = iter
+                .next()
+                .ok_or_else(|| fail("Falta texto para --match (ej. --match juego)"))?;
+            let text = raw.to_string_lossy().trim().to_owned();
+            if text.is_empty() {
+                return Err(fail("El valor de --match no puede estar vacío"));
+            }
+            match_hint = Some(text);
         } else if arg == "--audio" {
             audio_opts.system_loopback = true;
         } else if arg == "--mic" {
@@ -211,7 +239,12 @@ fn extract_flags(
             clean.push(arg.clone());
         }
     }
-    Ok((clean, hotkey, audio_opts))
+    Ok(CliFlags {
+        args: clean,
+        hotkey,
+        audio: audio_opts,
+        match_hint,
+    })
 }
 
 fn parse_replay_args(
@@ -262,7 +295,7 @@ fn parse_replay_args(
 
 fn help() {
     println!(
-        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. Esc o clic derecho para salir.\n  --encoders       Enumerar MFT H.264 hardware\n  --audio-devices  Listar dispositivos de audio (salida y micrófono)\n  --audio-test     Prueba A/V sintética 720p30 + AAC 440/554 Hz y verificación de sincronía [1-30 s]\n  --hotkey-test    Probar registro, conflicto y liberación de atajo global [COMBINACION]\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\n  --replay-test    Búfer circular GPU y exportación MP4 sin recodificar [preset] [Mbps] [GOP_s] [clip_s] [run_s]\n  --replay-pick    Captura en RAM (128 MiB). Atajo global (Ctrl+Alt+F8 / --hotkey). Opcionales: --audio (sistema) --mic (apagado por defecto)\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6 (replay: clip 30 s, --hotkey Ctrl+Alt+F8). Archivos en clips/.",
+        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir (opcional: --match <texto>)\n  --windows    Listar ventanas capturables sin iniciar captura\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. N para cambiar fuente (en replay). Esc o clic derecho para salir.\n  --encoders       Enumerar MFT H.264 hardware\n  --audio-devices  Listar dispositivos de audio (salida y micrófono)\n  --audio-test     Prueba A/V sintética 720p30 + AAC 440/554 Hz y verificación de sincronía [1-30 s]\n  --hotkey-test    Probar registro, conflicto y liberación de atajo global [COMBINACION]\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\n  --replay-test    Búfer circular GPU y exportación MP4 sin recodificar [preset] [Mbps] [GOP_s] [clip_s] [run_s]\n  --replay-pick    Captura en RAM (128 MiB). Atajo global (Ctrl+Alt+F8 / --hotkey). Opcionales: --match <texto> --audio --mic\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6 (replay: clip 30 s, --hotkey Ctrl+Alt+F8). Archivos en clips/.",
         clip_core::APP_NAME
     );
 }
@@ -337,9 +370,18 @@ fn diagnose(
     replay_secs: Option<u32>,
     hotkey_opt: Option<clip_core::hotkey::Hotkey>,
     audio_opts: audio::AudioOptions,
+    match_hint: Option<String>,
 ) -> Result<()> {
     let test = mode == Mode::Probe;
-    let owner = Window::owner(config.is_some())?;
+    let interactive_replay = replay_secs.is_some();
+    let window_mode = if interactive_replay {
+        WindowMode::Replay
+    } else if config.is_some() {
+        WindowMode::Encode
+    } else {
+        WindowMode::Inspect
+    };
+    let owner = Window::owner(window_mode)?;
     let mut fixture = None;
     let (mut probe, item) = if mode == Mode::External {
         let (child, item) = desktop::external_fixture()?;
@@ -358,7 +400,7 @@ fn diagnose(
             item,
         )
     } else {
-        let Some(item) = owner.pick()? else {
+        let Some(item) = session::resolve_source(&owner, match_hint.as_deref())? else {
             println!("Selección cancelada. Sin captura.");
             return Ok(());
         };
@@ -369,7 +411,7 @@ fn diagnose(
             let spec = hotkey_opt.unwrap_or_default();
             let hk = desktop::GlobalHotkey::register(&owner, HOTKEY_ID, spec)?;
             println!(
-                "Replay activo: últimos {secs} s en RAM (128 MiB). Atajo global: '{}' (MOD_NOREPEAT). También S o F8 enfocado.",
+                "Replay activo: últimos {secs} s en RAM (128 MiB). Atajo global: '{}' (MOD_NOREPEAT). N cambia fuente, Espacio pausa, Esc sale.",
                 hk.spec()
             );
             (
@@ -410,11 +452,22 @@ fn diagnose(
         );
     }
     let (owner_wake, _wake_guard) = owner.wake_handle();
-    let source = capture::Source::new(item, owner_wake)?;
+    let mut source = Some(capture::Source::new(item, owner_wake.clone())?);
     let mut tray = Tray::new(&owner)?;
+    let mut session_state = SessionState::Active;
     let mut report = Report::begin()?;
-    let mut active = Some(Capture::start(&source, config, replay_handle.clone())?);
+    let mut active = source
+        .as_ref()
+        .map(|src| Capture::start(src, config, replay_handle.clone()))
+        .transpose()?;
     let mut began = Instant::now();
+    let apply_state = |cur: &mut SessionState, tray: &mut Tray, ev: SessionEvent| -> Result<()> {
+        if let TransitionOutcome::Changed(next) = transition(*cur, ev) {
+            *cur = next;
+            tray.set_state(next)?;
+        }
+        Ok(())
+    };
     let report_exports = |results: Vec<Result<encoder::ExportSummary>>| {
         for r in results {
             match r {
@@ -437,13 +490,19 @@ fn diagnose(
         if let Some(exp) = &exporter {
             report_exports(exp.poll_results());
         }
-        if source.closed() || active.as_ref().is_some_and(Capture::finished) {
+        let source_closed = source.as_ref().is_some_and(capture::Source::closed);
+        let capture_finished = active.as_ref().is_some_and(Capture::finished);
+        if source_closed || capture_finished {
             if let Some(engine) = active.take() {
                 let stats_fallback = engine.stats();
                 let stats = match engine.stop() {
                     Ok(stats) => stats,
-                    Err(e) if source.closed() && config.is_none() => {
+                    Err(e) if source_closed && config.is_none() => {
                         eprintln!("Error concurrente al cerrar fuente: {e}");
+                        stats_fallback
+                    }
+                    Err(e) if source_closed && interactive_replay => {
+                        eprintln!("Error concurrente al cerrar fuente en replay: {e}");
                         stats_fallback
                     }
                     Err(e) => return Err(e),
@@ -462,10 +521,25 @@ fn diagnose(
             if let Some(a) = active_audio.take() {
                 let _ = a.stop();
             }
+            if let Some(handle) = &replay_handle {
+                handle.reset();
+            }
+            if let Some(ah) = &audio_handle {
+                ah.reset();
+            }
+            if interactive_replay && source_closed {
+                source = None;
+                apply_state(&mut session_state, &mut tray, SessionEvent::Closed)?;
+                println!(
+                    "Fuente cerrada. Pulsa N (o clic en bandeja) para elegir otra fuente, o Esc para salir."
+                );
+                continue;
+            }
             if let Some(exp) = exporter {
                 report_exports(exp.finish());
             }
-            if !source.closed() {
+            if !source_closed {
+                apply_state(&mut session_state, &mut tray, SessionEvent::Fail)?;
                 return Err(fail("Captura detenida inesperadamente"));
             }
             println!("Fuente cerrada.");
@@ -505,6 +579,50 @@ fn diagnose(
                     return Err(fail("Autoprueba interrumpida"));
                 }
                 return Ok(());
+            }
+            Event::ChangeSource if interactive_replay => {
+                println!(
+                    "Abriendo selector de nueva fuente (cancelar mantiene el estado actual)..."
+                );
+                let picked = match owner.pick() {
+                    Ok(item) => item,
+                    Err(e) => {
+                        eprintln!("Error abriendo selector: {e}");
+                        None
+                    }
+                };
+                let Some(new_item) = picked else {
+                    println!(
+                        "Cambio cancelado. Estado actual: {}.",
+                        session_state.label()
+                    );
+                    continue;
+                };
+                if let Some(engine) = active.take() {
+                    if let Some(a) = active_audio.take() {
+                        let _ = a.stop();
+                    }
+                    let _ = engine.stop();
+                }
+                if let Some(handle) = &replay_handle {
+                    handle.reset();
+                }
+                if let Some(ah) = &audio_handle {
+                    ah.reset();
+                }
+                let new_source = capture::Source::new(new_item, owner_wake.clone())?;
+                source = Some(new_source);
+                report = Report::begin()?;
+                if let Some(ah) = &audio_handle {
+                    active_audio = Some(audio::AudioCapture::start(audio_opts, ah.clone())?);
+                }
+                if let Some(src) = source.as_ref() {
+                    active = Some(Capture::start(src, config, replay_handle.clone())?);
+                }
+                began = Instant::now();
+                apply_state(&mut session_state, &mut tray, SessionEvent::SourceSelected)?;
+                println!("Nueva fuente activa.");
+                continue;
             }
             Event::Save | Event::Hotkey(HOTKEY_ID) => {
                 if matches!(event, Event::Hotkey(_))
@@ -562,8 +680,23 @@ fn diagnose(
                 let stats = active.as_ref().map(Capture::stats);
                 if let Some(stats) = stats {
                     report.print(stats)?;
+                    if stats.recovering {
+                        apply_state(
+                            &mut session_state,
+                            &mut tray,
+                            SessionEvent::DeviceLost {
+                                attempt: stats.device_resets as u32,
+                                max_attempts: clip_core::session::MAX_DEVICE_RESETS,
+                            },
+                        )?;
+                    } else if matches!(session_state, SessionState::Recovering { .. }) {
+                        apply_state(&mut session_state, &mut tray, SessionEvent::DeviceRecovered)?;
+                        println!("Dispositivo gráfico recuperado. Captura activa.");
+                    }
                 }
-                if let Some(handle) = &replay_handle {
+                if active.is_some()
+                    && let Some(handle) = &replay_handle
+                {
                     let rs = handle.stats();
                     println!(
                         "Replay buf: pkts={} keys={} {:.2}MiB dur={:.2}s evict_gops={} evict_pkts={}",
@@ -575,7 +708,9 @@ fn diagnose(
                         rs.evicted_packets
                     );
                 }
-                if let Some(ah) = &audio_handle {
+                if active.is_some()
+                    && let Some(ah) = &audio_handle
+                {
                     let a = ah.stats();
                     println!(
                         "Audio buf: pkts={} {:.2}MiB dur={:.2}s evict={} drop={}",
@@ -604,7 +739,27 @@ fn diagnose(
                     continue;
                 }
             }
-            Event::Toggle if !test => (),
+            Event::Toggle if !test => {
+                if interactive_replay && source.is_none() {
+                    let Some(new_item) = owner.pick()? else {
+                        println!("Selección cancelada. Sigue en: {}.", session_state.label());
+                        continue;
+                    };
+                    let new_source = capture::Source::new(new_item, owner_wake.clone())?;
+                    source = Some(new_source);
+                    report = Report::begin()?;
+                    if let Some(ah) = &audio_handle {
+                        active_audio = Some(audio::AudioCapture::start(audio_opts, ah.clone())?);
+                    }
+                    if let Some(src) = source.as_ref() {
+                        active = Some(Capture::start(src, config, replay_handle.clone())?);
+                    }
+                    began = Instant::now();
+                    apply_state(&mut session_state, &mut tray, SessionEvent::SourceSelected)?;
+                    println!("Nueva fuente activa.");
+                    continue;
+                }
+            }
             _ => continue,
         }
 
@@ -622,15 +777,15 @@ fn diagnose(
             if let Some(ah) = &audio_handle {
                 ah.reset();
             }
-            tray.status(true)?;
+            apply_state(&mut session_state, &mut tray, SessionEvent::Pause)?;
             println!("Pausa. Sesión liberada.");
-        } else {
-            tray.status(false)?;
+        } else if let Some(src) = source.as_ref() {
+            apply_state(&mut session_state, &mut tray, SessionEvent::Resume)?;
             report = Report::begin()?;
             if let Some(ah) = &audio_handle {
                 active_audio = Some(audio::AudioCapture::start(audio_opts, ah.clone())?);
             }
-            active = Some(Capture::start(&source, config, replay_handle.clone())?);
+            active = Some(Capture::start(src, config, replay_handle.clone())?);
             began = Instant::now();
             println!("Nueva sesión.");
         }
