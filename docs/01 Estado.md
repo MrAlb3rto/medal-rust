@@ -2,25 +2,25 @@
 
 Actualizado: 29/12/2026
 
-**Fase activa** · [[10 Fases/Fase 11 - Distribucion]] (**v0.1.0 · UI unificada totalmente redondeada y desplegable propio de fuentes**). Sin terminal (`PE_SUBSYSTEM=2`), ventana única (`Ajustes` | `Biblioteca`), instancia única y ocultado a bandeja al pulsar **X**.
+**Fase activa** · [[10 Fases/Fase 11 - Distribucion]] (**v0.1.0 · Identidad visual profesional + logo incrustado en `clipapp.exe`**). Paleta medianoche/ámbar a juego con el icono, toggles pill redondeados, desplegables propios sin bordes cuadrados, sin terminal (`PE_SUBSYSTEM=2`), ventana única (`Ajustes` | `Biblioteca`) y ocultado a bandeja al pulsar **X**.
 
-## Sesión 18 · Antigravity · main · 29/12/2026
+## Sesión 19 · Antigravity · main · 29/12/2026
 
-- [x] Alberto envió captura y pidió: (1) desplegable redondeado propio para elegir fuente (en lugar del diálogo grande de Windows) y (2) redondear todos los bordes cuadrados (`COMBOBOX`, `EDIT`, `LISTBOX`, miniatura).
-- [x] `apps/clipapp/src/session.rs`: añadidos `MonitorCandidate`, `list_monitors()` (`EnumDisplayMonitors` + `GetMonitorInfoW`), `create_item_for_monitor()` y `pub fn create_item_for_window()`.
-- [x] `apps/clipapp/src/dropdown.rs` (nuevo): desplegable popup propio redondeado (`DWMWA_WINDOW_CORNER_PREFERENCE` + `RoundRect`), tema claro/oscuro, *hover*, rueda de ratón, badges a la derecha y cierre al clicar fuera o `Esc`.
-- [x] `apps/clipapp/src/ui.rs`:
-  - **`Elegir fuente ▾`** abre el desplegable propio listando **pantallas** (`Pantalla 1 · 1920×1080 (principal)`), **ventanas activas** (con badge de `.exe`) y opción opcional `Abrir selector clásico de Windows...`.
-  - Sustituidos los `COMBOBOX` cuadrados (`Preset` y `Posición`) por pills redondeadas owner-drawn (`▾`) que abren el mismo desplegable.
-  - Eliminado `WS_EX_CLIENTEDGE` en los 6 `EDIT` y el `LISTBOX`; sustituidos por contenedores **`RoundRect`** (`r=10`).
-  - Miniatura de la pestaña Biblioteca recortada con `CreateRoundRectRgn` + `SelectClipRgn`.
-- [x] Cero dependencias externas y cero features nuevas en `Cargo.toml`.
-- [x] `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `cargo build --locked --offline` (debug): OK.
-- [ ] `cargo build --release --locked --offline` pendiente porque tu `clipapp.exe` actual sigue abierto (`os error 5`; no cerrado por respeto al usuario).
+- [x] Alberto aportó el nuevo logo (`1024×1024` ARGB transparente) y pidió incrustarlo en `clipapp.exe` y mejorar la estética para un acabado más profesional.
+- [x] **Assets y recurso Win32 (`apps/clipapp/assets/` + `build.rs`):**
+  - Generados `clipapp.ico` (7 tamaños PNG: `16..256`, `102 048` B), `clipapp.png` (`256×256`, `65 435` B), `logo_36.bgra` (`5 184` B) y `clipapp.rc` (icono ID `1` + `VERSIONINFO`).
+  - `apps/clipapp/build.rs` compila el recurso con `rc.exe` del Windows SDK y lo enlaza directamente en `clipapp.exe` (0 dependencias externas nuevas).
+- [x] **Rediseño visual (`ui.rs`, `toast.rs`):**
+  - Icono real incrustado en `clipapp.exe`, barra de tareas, Alt+Tab, cabecera (`36×36` con *alpha blending* suave) e icono de bandeja.
+  - Paleta **Midnight Navy & Amber-Orange** a juego con el logo (`#0E131D` / `#161E2E` / `#FF8A1E`, modo claro `#EA580C`).
+  - Sustituidos los 4 checkboxes cuadrados de Windows por **interruptores pill modernos** (`38×20` px con pista ámbar y botón circular blanco).
+  - Pestañas **`Ajustes`** | **`Biblioteca`** con cápsula activa y línea de acento ámbar + insignia de versión `0.1.0`.
+  - Aviso toast (`toast.rs`) actualizado a la misma paleta medianoche/ámbar.
+- [x] `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `release` y `dist\ClipApp-0.1.0-win11-x64.zip` regenerados (cero avisos).
 
 ## Pendiente antes de publicación pública
 
-- [ ] Cerrar ClipApp desde bandeja → **Salir**, compilar `release` (y opcional `.\scripts\package-release.ps1` / `.\scripts\install-local.ps1`) y revisar visualmente el desplegable y todos los bordes redondeados.
+- [ ] Cerrar la instancia previa instalada en `%LOCALAPPDATA%\ClipApp` (PID `4240`) y ejecutar `.\scripts\install-local.ps1` para actualizar el acceso directo y probar el nuevo aspecto.
 - [ ] Firma digital Authenticode y validaciones ampliadas de Fase 10 (soak 30 min, FPS A/B/C, AMD/Intel, TDR físico).
 
 ## Coordinación

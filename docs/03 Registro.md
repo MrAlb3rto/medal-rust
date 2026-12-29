@@ -291,5 +291,15 @@
 - Resultados reales: `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `cargo build` (debug): OK. `cargo build --release`: `os error 5` por `clipapp.exe` abierto en sesión del usuario (no cerrado).
 - Pendiente: cerrar ClipApp desde bandeja → **Salir**, compilar `release` y validar visualmente.
 
+## 29/12/2026 — Sesión 19 · Antigravity · main · Logo incrustado en .exe y rediseño visual profesional
+
+- Alberto aportó el nuevo logo (`1024×1024` ARGB transparente) y pidió añadirlo al `.exe` y darle una estética más profesional. Base `f65bb21`.
+- Archivos creados/modificados:
+  - `apps/clipapp/assets/clipapp.ico` (7 tamaños `16..256`), `clipapp.png` (`256×256`), `logo_36.bgra` (`36×36`), `clipapp.rc` (icono ID `1` + `VERSIONINFO`).
+  - `apps/clipapp/build.rs`: compila el recurso Win32 con `rc.exe` del Windows SDK y lo enlaza en `clipapp.exe` (0 dependencias externas).
+  - `apps/clipapp/src/ui.rs`: paleta medianoche/ámbar a juego con el logo (`#0E131D`/`#161E2E`/`#FF8A1E`), logo real `36×36` en cabecera + badge `0.1.0`, icono real en barra de tareas y bandeja (`load_app_icon()` con `std::ptr::without_provenance(1)`), 4 **toggle switches pill** en lugar de checkboxes cuadrados y pestañas en cápsula elevada.
+  - `apps/clipapp/src/toast.rs`: misma paleta medianoche/ámbar.
+- Resultados reales: `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `release` (`PE_SUBSYSTEM=2`), icono y `VERSIONINFO` verificados en el binario, ZIP regenerado.
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

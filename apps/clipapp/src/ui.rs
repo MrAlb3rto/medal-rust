@@ -122,10 +122,6 @@ const MENU_OPEN_DIR: usize = 306;
 const MENU_EXIT: usize = 307;
 
 // Built-in Win32 control messages
-const BM_GETCHECK: u32 = 0x00F0;
-const BM_SETCHECK: u32 = 0x00F1;
-const BST_CHECKED: usize = 1;
-const BST_UNCHECKED: usize = 0;
 const LB_ADDSTRING: u32 = 0x0180;
 const LB_RESETCONTENT: u32 = 0x0184;
 const LB_SETCURSEL: u32 = 0x0186;
@@ -193,14 +189,49 @@ struct PaintSnapshot {
     preview_present: bool,
 }
 
+const LOGO_36_BGRA: &[u8] = include_bytes!("../assets/logo_36.bgra");
+
 struct PaintData {
     theme: Theme,
     snap: PaintSnapshot,
+    toggles: [bool; 4], // [sys_audio, mic, sound, toast]
+    header_logo: Vec<u8>,
     font_title: HFONT,
     font_body: HFONT,
     font_bold: HFONT,
     font_small: HFONT,
     preview: Option<Thumbnail>,
+}
+
+fn composite_logo_on(bg: COLORREF) -> Vec<u8> {
+    let bg_r = (bg.0 & 0xFF) as f32;
+    let bg_g = ((bg.0 >> 8) & 0xFF) as f32;
+    let bg_b = ((bg.0 >> 16) & 0xFF) as f32;
+    let mut out = vec![0u8; LOGO_36_BGRA.len()];
+    for (dst, src) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(LOGO_36_BGRA.as_chunks::<4>().0.iter())
+    {
+        let a = f32::from(src[3]) / 255.0;
+        let inv = 1.0 - a;
+        dst[0] = (f32::from(src[0]) * a + bg_b * inv).round() as u8;
+        dst[1] = (f32::from(src[1]) * a + bg_g * inv).round() as u8;
+        dst[2] = (f32::from(src[2]) * a + bg_r * inv).round() as u8;
+        dst[3] = 255;
+    }
+    out
+}
+
+fn toggle_slot(id: u16) -> Option<usize> {
+    match id {
+        ID_CHK_SYS_AUDIO => Some(0),
+        ID_CHK_MIC => Some(1),
+        ID_CHK_SOUND => Some(2),
+        ID_CHK_TOAST => Some(3),
+        _ => None,
+    }
 }
 
 thread_local! {
@@ -252,35 +283,35 @@ fn build_theme() -> Theme {
         btn_secondary_pressed,
     ) = if dark {
         (
-            colorref(20, 22, 27),
-            colorref(24, 27, 34),
-            colorref(30, 34, 43),
-            colorref(47, 53, 66),
-            colorref(38, 43, 54),
-            colorref(79, 125, 255),
-            colorref(59, 102, 224),
-            colorref(196, 61, 79),
-            colorref(163, 46, 62),
-            colorref(241, 243, 248),
-            colorref(155, 163, 180),
-            colorref(41, 46, 58),
-            colorref(52, 59, 74),
+            colorref(14, 19, 29),   // deep midnight navy matching brand logo
+            colorref(18, 25, 38),   // elevated header bar
+            colorref(22, 30, 46),   // card surface
+            colorref(38, 51, 76),   // crisp subtle border
+            colorref(15, 21, 33),   // recessed input well
+            colorref(255, 138, 30), // warm amber-orange brand accent
+            colorref(224, 110, 10), // pressed amber
+            colorref(220, 74, 88),  // danger coral
+            colorref(185, 55, 68),  // danger pressed
+            colorref(243, 246, 251),
+            colorref(142, 157, 183),
+            colorref(30, 40, 60),
+            colorref(40, 53, 79),
         )
     } else {
         (
             colorref(243, 245, 249),
             colorref(255, 255, 255),
             colorref(255, 255, 255),
-            colorref(218, 223, 233),
+            colorref(216, 223, 234),
             colorref(246, 248, 252),
-            colorref(37, 99, 235),
-            colorref(29, 78, 216),
+            colorref(234, 88, 12), // crisp burnt orange for light mode
+            colorref(194, 65, 12),
             colorref(220, 38, 38),
             colorref(185, 28, 28),
-            colorref(24, 27, 34),
-            colorref(98, 108, 128),
-            colorref(236, 240, 247),
-            colorref(222, 228, 239),
+            colorref(15, 23, 42),
+            colorref(100, 116, 139),
+            colorref(235, 240, 247),
+            colorref(221, 228, 239),
         )
     };
     // SAFETY: brushes are deleted cleanly in PaintGuard::drop.
@@ -456,7 +487,82 @@ fn paint_owner_button(di: &DrawItem, p: &PaintData) {
     let t = p.theme;
 
     let label = Controls::get_text(di.hwnd_item);
+
+    // Modern pill toggle switch (replaces ugly square Win32 checkbox).
+    if let Some(slot) = toggle_slot(id) {
+        let on = p.toggles[slot];
+        // SAFETY: paints rounded toggle switch inside WM_DRAWITEM HDC.
+        unsafe {
+            let bg_br = CreateSolidBrush(t.card);
+            FillRect(di.hdc, &di.rc_item, bg_br);
+            let _ = DeleteObject(bg_br.into());
+
+            let track_w = 38;
+            let track_h = 20;
+            let ty = di.rc_item.top + ((di.rc_item.bottom - di.rc_item.top) - track_h) / 2;
+            let tx = di.rc_item.left;
+            let track_color = if on {
+                t.accent
+            } else if t.dark {
+                colorref(42, 54, 78)
+            } else {
+                colorref(203, 213, 225)
+            };
+            let track_br = CreateSolidBrush(track_color);
+            let track_pen = CreatePen(PS_SOLID, 1, track_color);
+            let old_b = SelectObject(di.hdc, track_br.into());
+            let old_p = SelectObject(di.hdc, track_pen.into());
+            let _ = RoundRect(di.hdc, tx, ty, tx + track_w, ty + track_h, track_h, track_h);
+            SelectObject(di.hdc, old_b);
+            SelectObject(di.hdc, old_p);
+            let _ = DeleteObject(track_br.into());
+            let _ = DeleteObject(track_pen.into());
+
+            let knob_d = 14;
+            let kx = if on {
+                tx + track_w - knob_d - 3
+            } else {
+                tx + 3
+            };
+            let ky = ty + (track_h - knob_d) / 2;
+            let knob_color = colorref(255, 255, 255);
+            let kb = CreateSolidBrush(knob_color);
+            let kp = CreatePen(PS_SOLID, 1, knob_color);
+            let old_b = SelectObject(di.hdc, kb.into());
+            let old_p = SelectObject(di.hdc, kp.into());
+            let _ = Ellipse(di.hdc, kx, ky, kx + knob_d, ky + knob_d);
+            SelectObject(di.hdc, old_b);
+            SelectObject(di.hdc, old_p);
+            let _ = DeleteObject(kb.into());
+            let _ = DeleteObject(kp.into());
+
+            let old_f = SelectObject(di.hdc, p.font_body.into());
+            SetBkMode(di.hdc, TRANSPARENT);
+            SetTextColor(di.hdc, if on { t.text } else { t.muted });
+            let mut wide: Vec<u16> = label.encode_utf16().collect();
+            let mut tr = RECT {
+                left: tx + track_w + 10,
+                top: di.rc_item.top,
+                right: di.rc_item.right,
+                bottom: di.rc_item.bottom,
+            };
+            DrawTextW(
+                di.hdc,
+                &mut wide,
+                &mut tr,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            SelectObject(di.hdc, old_f);
+        }
+        return;
+    }
+
     let is_combo = matches!(id, ID_COMBO_PRESET | ID_COMBO_TOAST_POS);
+    let accent_fg = if t.dark {
+        colorref(12, 16, 24)
+    } else {
+        colorref(255, 255, 255)
+    };
     let (mut fill, border, text_color, is_tab, tab_active) = match id {
         ID_TAB_SETTINGS => (
             t.header,
@@ -490,7 +596,7 @@ fn paint_owner_button(di: &DrawItem, p: &PaintData) {
         ID_BTN_PICK | ID_BTN_SAVE | ID_LIB_OPEN => (
             if pressed { t.accent_pressed } else { t.accent },
             if pressed { t.accent_pressed } else { t.accent },
-            colorref(255, 255, 255),
+            accent_fg,
             false,
             false,
         ),
@@ -524,11 +630,20 @@ fn paint_owner_button(di: &DrawItem, p: &PaintData) {
             FillRect(di.hdc, &di.rc_item, bg_br);
             let _ = DeleteObject(bg_br.into());
             if tab_active {
+                draw_round_card(
+                    di.hdc,
+                    di.rc_item.left + 2,
+                    di.rc_item.top + 4,
+                    di.rc_item.right - di.rc_item.left - 4,
+                    di.rc_item.bottom - di.rc_item.top - 8,
+                    t.btn_secondary,
+                    t.border,
+                );
                 let bar = RECT {
-                    left: di.rc_item.left + 8,
-                    top: di.rc_item.bottom - 3,
-                    right: di.rc_item.right - 8,
-                    bottom: di.rc_item.bottom,
+                    left: di.rc_item.left + 24,
+                    top: di.rc_item.bottom - 7,
+                    right: di.rc_item.right - 24,
+                    bottom: di.rc_item.bottom - 5,
                 };
                 let acc_br = CreateSolidBrush(t.accent);
                 FillRect(di.hdc, &bar, acc_br);
@@ -673,6 +788,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                         ID_LIB_FOLDER => push_event(UiEvent::LibOpenFolder),
                         ID_LIB_REFRESH => push_event(UiEvent::LibRefresh),
                         ID_LIB_DELETE => push_event(UiEvent::LibDeleteSelected),
+                        _ if toggle_slot(id).is_some() => {
+                            if let Some(slot) = toggle_slot(id) {
+                                PAINT.with(|cell| {
+                                    if let Some(p) = cell.borrow_mut().as_mut() {
+                                        p.toggles[slot] = !p.toggles[slot];
+                                    }
+                                });
+                                let ctl = GetDlgItem(Some(hwnd), i32::from(id));
+                                if let Ok(h) = ctl {
+                                    let _ = InvalidateRect(Some(h), None, false);
+                                }
+                            }
+                        }
                         _ => (),
                     },
                     _ => (),
@@ -770,14 +898,46 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                     FillRect(hdc, &sep, sep_br);
                     let _ = DeleteObject(sep_br.into());
 
-                    // Header logo wordmark + live status dot
-                    draw_label(hdc, "ClipApp", 22, 12, 180, 30, t.text, p.font_title);
+                    // Header logo sprite (36x36) + wordmark + live status dot
+                    if p.header_logo.len() == 36 * 36 * 4 {
+                        let bmi = BITMAPINFO {
+                            bmiHeader: BITMAPINFOHEADER {
+                                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                                biWidth: 36,
+                                biHeight: -36,
+                                biPlanes: 1,
+                                biBitCount: 32,
+                                biCompression: windows::Win32::Graphics::Gdi::BI_RGB.0,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        };
+                        StretchDIBits(
+                            hdc,
+                            20,
+                            18,
+                            36,
+                            36,
+                            0,
+                            0,
+                            36,
+                            36,
+                            Some(p.header_logo.as_ptr().cast::<c_void>()),
+                            &bmi,
+                            DIB_RGB_COLORS,
+                            SRCCOPY,
+                        );
+                    }
+                    draw_label(hdc, "ClipApp", 66, 12, 130, 30, t.text, p.font_title);
+                    // Subtle version pill
+                    draw_round_card(hdc, 152, 18, 44, 18, t.btn_secondary, t.border);
+                    draw_label(hdc, "0.1.0", 160, 18, 32, 18, t.muted, p.font_small);
                     let dot_color = status_color(p.snap.state);
                     let dot_br = CreateSolidBrush(dot_color);
                     let dot_pen = CreatePen(PS_SOLID, 1, dot_color);
                     let old_br = SelectObject(hdc, dot_br.into());
                     let old_pen = SelectObject(hdc, dot_pen.into());
-                    let _ = Ellipse(hdc, 24, 49, 32, 57);
+                    let _ = Ellipse(hdc, 68, 49, 76, 57);
                     SelectObject(hdc, old_br);
                     SelectObject(hdc, old_pen);
                     let _ = DeleteObject(dot_br.into());
@@ -967,17 +1127,24 @@ impl Controls {
     }
 
     fn is_checked(hwnd: HWND) -> bool {
-        // SAFETY: built-in Win32 checkbox control message.
-        unsafe {
-            SendMessageW(hwnd, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))).0
-                == BST_CHECKED as isize
+        let id = unsafe { GetDlgCtrlID(hwnd) } as u16;
+        if let Some(slot) = toggle_slot(id) {
+            return PAINT.with(|cell| cell.borrow().as_ref().is_some_and(|p| p.toggles[slot]));
         }
+        false
     }
 
     fn set_checked(hwnd: HWND, checked: bool) {
-        let v = if checked { BST_CHECKED } else { BST_UNCHECKED };
-        // SAFETY: built-in Win32 checkbox control message.
-        let _ = unsafe { SendMessageW(hwnd, BM_SETCHECK, Some(WPARAM(v)), Some(LPARAM(0))) };
+        let id = unsafe { GetDlgCtrlID(hwnd) } as u16;
+        if let Some(slot) = toggle_slot(id) {
+            PAINT.with(|cell| {
+                if let Some(p) = cell.borrow_mut().as_mut() {
+                    p.toggles[slot] = checked;
+                }
+            });
+            // SAFETY: repaints pill toggle switch cleanly.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+        }
     }
 
     fn list_selected(&self) -> Option<usize> {
@@ -1142,6 +1309,16 @@ fn center_position(w: i32, h: i32) -> (i32, i32) {
     }
 }
 
+fn load_app_icon() -> Option<HICON> {
+    // Win32 MAKEINTRESOURCEW(1): integer resource ID 1 embedded by build.rs (`clipapp.rc`).
+    let res_id = PCWSTR(std::ptr::without_provenance(1));
+    // SAFETY: loads our own embedded icon resource from the executable module.
+    unsafe {
+        let hinst = GetModuleHandleW(None).ok()?;
+        LoadIconW(Some(hinst.into()), res_id).ok()
+    }
+}
+
 fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Controls, PaintGuard)> {
     let theme = build_theme();
     let font_title = create_font(-22, true);
@@ -1156,6 +1333,8 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
                 state: SessionState::NoSource,
                 preview_present: false,
             },
+            toggles: [false; 4],
+            header_logo: composite_logo_on(theme.header),
             font_title,
             font_body,
             font_bold,
@@ -1167,10 +1346,14 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
 
     let class_name = w!("ClipAppSettingsWindow");
     let hinstance = unsafe { GetModuleHandleW(None)? };
+    let app_icon = load_app_icon()
+        .ok_or(())
+        .or_else(|()| unsafe { LoadIconW(None, IDI_APPLICATION) })?;
     let wc = WNDCLASSW {
         lpfnWndProc: Some(wnd_proc),
         lpszClassName: class_name,
         hInstance: hinstance.into(),
+        hIcon: app_icon,
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
         hbrBackground: theme.bg_brush,
         ..Default::default()
@@ -1231,9 +1414,9 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         "Sin fuente · Micrófono apagado",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        38,
+        82,
         43,
-        320,
+        280,
         20,
         0,
         font_body,
@@ -1419,11 +1602,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         hwnd,
         w!("BUTTON"),
         "Capturar audio del juego / sistema (WASAPI loopback)",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0),
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         36,
         320,
-        480,
+        500,
         22,
         ID_CHK_SYS_AUDIO,
         font_body,
@@ -1432,11 +1615,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         hwnd,
         w!("BUTTON"),
         "Capturar micrófono (apagado por defecto)",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0),
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         36,
-        344,
-        480,
+        345,
+        500,
         22,
         ID_CHK_MIC,
         font_body,
@@ -1499,11 +1682,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         hwnd,
         w!("BUTTON"),
         "Sonido al guardar",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0),
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
         36,
-        446,
-        160,
+        445,
+        180,
         22,
         ID_CHK_SOUND,
         font_body,
@@ -1512,11 +1695,11 @@ fn create_ui_window(start_hidden: bool, initial_tab: InitialTab) -> Result<(Cont
         hwnd,
         w!("BUTTON"),
         "Aviso visual con miniatura",
-        WINDOW_STYLE(BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0),
+        WINDOW_STYLE(BS_OWNERDRAW as u32 | WS_TABSTOP.0),
         WINDOW_EX_STYLE(0),
-        214,
-        446,
-        240,
+        228,
+        445,
+        280,
         22,
         ID_CHK_TOAST,
         font_body,
@@ -1875,9 +2058,14 @@ impl AppTray {
         {
             *slot = unit;
         }
-        // SAFETY: updates our own registered tray icon.
+        // SAFETY: loads embedded brand icon (resource 1) for the system tray; falls back cleanly.
         unsafe {
-            self.0.hIcon = LoadIconW(None, icon)?;
+            let app_icon = load_app_icon();
+            self.0.hIcon = match (state, app_icon) {
+                (SessionState::Error, _) => LoadIconW(None, icon)?,
+                (_, Some(ic)) => ic,
+                (_, None) => LoadIconW(None, icon)?,
+            };
             let op = if initial { NIM_ADD } else { NIM_MODIFY };
             if !Shell_NotifyIconW(op, &self.0).as_bool() {
                 return Err(crate::fail("Bandeja de Windows no disponible"));
@@ -2055,9 +2243,9 @@ fn update_status_ui(controls: &Controls, state: SessionState, cfg: &AppConfig, t
     });
     // Repaint status dot area only.
     let dot_rc = RECT {
-        left: 20,
+        left: 64,
         top: 44,
-        right: 38,
+        right: 82,
         bottom: 64,
     };
     // SAFETY: invalidates header dot and toggle button cleanly.

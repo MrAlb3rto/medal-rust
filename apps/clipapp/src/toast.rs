@@ -154,22 +154,22 @@ unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
                     };
                     let (bg, border, text_main, text_sub) = if st.dark {
                         (
-                            colorref(28, 28, 36),
-                            colorref(62, 64, 78),
-                            colorref(244, 244, 249),
-                            colorref(178, 182, 196),
+                            colorref(18, 25, 38),
+                            colorref(42, 56, 82),
+                            colorref(243, 246, 251),
+                            colorref(148, 163, 188),
                         )
                     } else {
                         (
-                            colorref(252, 252, 255),
-                            colorref(204, 208, 218),
-                            colorref(24, 26, 32),
-                            colorref(96, 102, 115),
+                            colorref(255, 255, 255),
+                            colorref(214, 221, 232),
+                            colorref(15, 23, 42),
+                            colorref(100, 116, 139),
                         )
                     };
                     let accent = match st.kind {
-                        ToastKind::Success => colorref(46, 204, 113),
-                        ToastKind::Error => colorref(231, 76, 60),
+                        ToastKind::Success => colorref(255, 138, 30),
+                        ToastKind::Error => colorref(220, 74, 88),
                     };
 
                     let bg_br = CreateSolidBrush(bg);
