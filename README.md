@@ -1,49 +1,101 @@
 # ClipApp (nombre provisional)
 
-Aplicación de clips de videojuegos, local, ligera y exclusiva de Windows 11. El proyecto es propio y su interfaz debe ser original.
+Grabadora local ligera de repeticiones para **Windows 11 x64**. Interfaz nativa Win32 original, sin Electron, sin WebView2, sin nube, sin telemetría y sin inyección de DLL en juegos.
 
-**Fase 02 · 29/12/2026** · Diagnóstico WGC y H.264 hardware en Windows 11 x64. La ejecución sin argumentos solo muestra ayuda. Solo los modos `--encode-*` escriben MP4 locales sin audio. El encoder exige Media Foundation y hardware compatible con D3D11.
+**Versión `0.1.0` · Fases 00–11 · MIT License**
 
-## Compilar y probar
+## Características principales
 
-Windows 11 x64, Rust estable MSVC, herramientas C++ y Windows SDK. En PowerShell desde esta carpeta, si Rust no figura en PATH usa `$env:Path = "$HOME\.cargo\bin;$env:Path"`.
+- **Captura GPU eficiente:** Windows Graphics Capture + D3D11 + conversión directa BGRA → NV12 con `VideoProcessorBlt` (`D3D11_VIDEO_USAGE_OPTIMAL_SPEED`) y `Flush()` para evitar bloqueos.
+- **Codificación H.264 por hardware:** Media Foundation MFT D3D11 (`720p30`, `720p60`, `1080p30`, `1080p60`), `1–100 Mbps`, GOP `1–10 s`.
+- **Búfer circular acotado en RAM (`128 MiB`):** alineado a GOP/keyframe con exportación MP4 asíncrona **sin recodificar vídeo ni audio** (`MF_READWRITE_DISABLE_CONVERTERS = 1`).
+- **Atajo global configurable:** `MOD_NOREPEAT` y detección de conflictos (`0x80070581`). Por defecto `Ctrl+Alt+F8`.
+- **Audio opt-in y sincronizado por QPC:** WASAPI loopback (juego/sistema) y micrófono **apagado por defecto** con consentimiento explícito, codificados a AAC-LC `48 kHz` estéreo `192 kbps`.
+- **Gestión de sesión:** detección opcional con `--match <texto>` (si hay ambigüedad exige elegir en el selector de Windows), cambio de fuente en vivo (`N`), pausa/reanudación y recuperación automática ante pérdida DXGI (`200/500/1000 ms`, máx. 3 reintentos).
+- **UI nativa y bandeja (`%APPDATA%\ClipApp\config.toml`):** tema claro/oscuro automático de Windows 11, escritura atómica de configuración, selector nativo de carpeta (`Examinar...`), ocultar a bandeja al cerrar (`X`), y **Salir** real desde el menú contextual.
+- **Confirmación y preview:** aviso visual sin robar foco (`WS_EX_NOACTIVATE`) con **miniatura real** extraída del MP4 tras publicarlo y sonido asíncrono nativo; errores diferenciados.
+- **Biblioteca local bajo demanda:** lista ordenada más reciente primero, vista previa real solo del clip seleccionado, `"Sin portada"` si no hay fotograma, abrir clip/carpeta y borrado con guardia y confirmación (`No` por defecto).
+
+## Consumo medido (RTX 3060, GPU 3D al 99 %)
+
+| Escenario | Resultado real |
+|---|---|
+| Binario `release` total | **`1 071 104` bytes (~1,02 MiB)** |
+| Oculto en bandeja (reposo) | **`2,95 MiB` privados**, `0` temporizadores activos |
+| Biblioteca abierta (68 clips + miniatura) | **`6,94 MiB` privados**, `403` handles |
+| `--encode-test 1080p30 10 2 5` (GPU 99 %) | `150/150` (**0 drops**), `0,08 %` CPU, `116,45 MiB`, `p50 16,00 ms`, `PTS err 0` |
+| `--encode-test 720p30 5 2 5` (GPU 99 %) | `150/150` (**0 drops**), `0,16 %` CPU, `97,55 MiB`, `p50 15,60 ms`, `PTS err 0` |
+| `--encode-test 1080p60 15 2 5` (GPU 99 %) | `202/300` (`98` drops), `0,34 %` CPU, `118,48 MiB`, `p50 119,50 ms`, `PTS err 0` |
+| `--audio-test 4` (vídeo + AAC-LC) | Desfase A/V **`10,67 ms`** (`EOS=true`, `PTS err 0`) |
+
+> En equipos modestos o con la GPU al 99 %, `1080p30` o `720p30` mantienen el 100 % de los fotogramas sin descartes. La app nunca reduce la calidad seleccionada en silencio.
+
+## Uso rápido
 
 ```powershell
-cargo check --workspace --all-targets --locked
+# Ventana de configuración + icono de bandeja (sin captura hasta elegir fuente)
+.\target\release\clipapp.exe --ui
+
+# Arrancar directamente oculto en bandeja
+.\target\release\clipapp.exe --tray
+
+# Abrir biblioteca local de clips o listar por consola
+.\target\release\clipapp.exe --library
+.\target\release\clipapp.exe --clips
+```
+
+**Primeros pasos en la UI:**
+1. Configura preset, duración (`15/30/60 s` o personalizado), atajo global y carpeta con **Examinar...**.
+2. Marca audio del sistema y/o micrófono solo si quieres grabarlos (ambos vienen desactivados).
+3. Pulsa **Guardar config** y luego **Elegir fuente**.
+4. Puedes pulsar **X** o **A bandeja** para seguir jugando; tu atajo global seguirá guardando clips y mostrando el aviso con miniatura real.
+5. Para cerrar de verdad, haz clic derecho en el icono de bandeja → **Salir**.
+
+## Instalación, paquete portable y desinstalación (sin administrador)
+
+```powershell
+# Crear paquete ZIP portable + SHA256SUMS.txt en dist/
+.\scripts\package-release.ps1
+
+# Instalar por usuario en %LOCALAPPDATA%\ClipApp + acceso directo en Menú Inicio
+.\scripts\install-local.ps1
+
+# Desinstalar (conserva clips y configuración por defecto)
+.\scripts\uninstall-local.ps1
+
+# Desinstalar borrando también %APPDATA%\ClipApp\config.toml (nunca borra tus clips)
+.\scripts\uninstall-local.ps1 -RemoveConfig
+```
+
+## Compilar y comprobar desde código fuente
+
+Requisitos: Windows 11 x64, Rust estable MSVC (`x86_64-pc-windows-msvc`), herramientas C++ y Windows SDK.
+
+```powershell
 cargo fmt --all -- --check
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo build --release --locked
-.\target\release\clipapp.exe
+cargo check --workspace --all-targets --locked --offline
+cargo test --workspace --locked --offline
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo build --release --locked --offline
 ```
 
-## Diagnóstico local
+### Comandos CLI de diagnóstico
 
-- `.\target\release\clipapp.exe --self-test` crea y captura exclusivamente una ventana de prueba propia. Comprueba texturas, tiempos, cambio de tamaño, pausa, reinicio y cierre. Espera el mensaje `PASS` y código 0. Deja las ventanas abiertas durante la prueba.
-- `.\target\release\clipapp.exe --pick` abre el selector del sistema. Elige una ventana o monitor para autorizar su captura, o cancela. Para cambiar de fuente, sal y vuelve a ejecutar el comando.
-- Con el diagnóstico enfocado, Espacio pausa o reanuda y Esc sale. En la bandeja usa clic izquierdo para pausar o reanudar y derecho para salir. La pausa libera la sesión. Al reanudar se reinician los contadores.
-- La consola informa por sesión de FPS recibidos, descartes propios, tamaño, latencia entre aviso y lectura, CPU y memoria. `.\scripts\measure-gpu.ps1` repite la autoprueba y consulta contadores de GPU de ese proceso.
+- `--windows` / `--audio-devices` / `--encoders` — inspección sin iniciar captura.
+- `--config-test` / `--hotkey-test [COMBINACION]` / `--toast-test [ok|error]` — autopruebas rápidas.
+- `--self-test` / `--encode-window` / `--encode-external` — pruebas WGC y ciclo de vida.
+- `--encode-test` / `--encode-fixture` / `--encode-pick` — pruebas de codificación H.264 (`[preset] [Mbps] [GOP_s] [1-3600 s]`).
+- `--replay-test` / `--replay-pick` — búfer circular en RAM (`--match <texto>`, `--hotkey <comb>`, `--audio`, `--mic`).
+- `--audio-test [1-30]` — prueba A/V sintética con verificación de sincronía.
+- `.\scripts\measure-gpu.ps1 -Preset 1080p60` — medición PDH de GPU/VRAM por PID.
 
-## Codificación de prueba
+## Limitaciones conocidas y trabajo pendiente
 
-```powershell
-.\target\release\clipapp.exe --encoders
-.\target\release\clipapp.exe --encode-test 1080p60 15 2 7
-.\target\release\clipapp.exe --encode-fixture 720p30 5 1 3
-.\target\release\clipapp.exe --encode-window
-.\target\release\clipapp.exe --encode-external
-.\target\release\clipapp.exe --encode-pick 1080p60 15 2 6
-.\scripts\measure-gpu.ps1 -Preset 1080p60
-```
+- Probado únicamente en **NVIDIA GeForce RTX 3060** (driver `621.47`, Windows 11 build `26300`). Falta validar en GPUs **AMD e Intel** y recuperación física ante TDR real.
+- Pendientes pruebas prolongadas: estabilidad continua **≥30 min** jugando y comparativa controlada A/B/C de FPS medios y 1 % lows.
+- Audio del sistema captura loopback global (valorar `PROCESS_LOOPBACK_PARAMS` por proceso y selector de dispositivo con nombres amigables en futuras versiones).
+- El binario no está firmado digitalmente (SmartScreen puede mostrar aviso si se descarga de terceros).
 
-- `--encode-test` produce un patrón D3D11 en tiempo real. `--encode-fixture` genera el mismo patrón sin imponer ritmo de pared, esperando al encoder. Ambos prescinden de la captura de pantalla.
-- `--encode-window` sin argumentos captura una ventana sintética propia con cambio de tamaño, pausa y reinicio. Con opciones, por ejemplo `--encode-window 720p30 5 2 120`, mantiene la fuente propia hasta el tiempo solicitado o el cierre manual. `--encode-external` inicia una prueba WinForms aislada con Windows PowerShell, comprueba el PID y captura únicamente su ventana.
-- `--encode-pick` guarda la fuente elegida mediante el selector de Windows. Pausar finaliza el segmento y reanudar inicia otro. El archivo puede durar menos si la fuente no actualiza la imagen.
-- Argumentos posicionales para test, fixture y pick de codificación, en orden: preset (`720p30`, `720p60`, `1080p30` o `1080p60`), Mbps (1–100), intervalo de claves en segundos (1–10), duración en segundos (1–3600). Valores iniciales `1080p60 15 2 6`. El driver puede rechazar combinaciones.
-- Resultados en `clips/`. Solo se retira `.partial` tras finalizar y decodificar el MP4 completo. Si falla la validación, se informa del error. El nombre indica el preset solicitado. Consultar FPS reales y descartes en stdout.
+## Licencia y documentación
 
-Para terminar antes en `--encode-pick` o en la ventana temporizada, pulsa Esc con el diagnóstico enfocado, cierra su ventana o haz clic derecho en el icono de bandeja. Espera el mensaje `MP4 verificado` antes de cerrar la consola. Ctrl+C o terminar el proceso puede dejar un archivo parcial. Reserva espacio para el MP4 y el temporal de tiempos. Consulta el [protocolo de estabilidad y FPS](docs/10%20Fases/Fase%2002%20-%20Codificacion.md).
-
-## Obsidian y colaboración
-
-Abre `docs` como vault y entra en [[00 Inicio]] desde Obsidian. En el repositorio consulta [Estado](docs/01%20Estado.md), [pruebas manuales](docs/10%20Fases/Fase%2001%20-%20Captura.md) y [mediciones](docs/06%20Benchmarks.md). Antes de cambiar código lee `AGENTS.md`. El remoto origin está configurado. Verificar privacidad antes de sincronizar.
+Distribuido bajo licencia **MIT** ([LICENSE](LICENSE)). Notas técnicas, decisiones (ADR) y registros de progreso en `docs/` (vault de Obsidian, empieza por [[00 Inicio]]).

@@ -13,7 +13,7 @@
 | 08 | Confirmación y preview | Aviso no intrusivo + miniatura real + sonido solo tras guardado; error diferenciado | Validado por Alberto en uso real (`release` compilado) |
 | 09 | Biblioteca de clips | Lista local, abrir archivo/carpeta y borrar con confirmación; editor queda opcional | Validado por Alberto. Fix crash `RefCell` en clips sin portada y botón `Examinar...` añadidos |
 | 10 | Rendimiento y compatibilidad | Benchmarks por preset y GPU; prueba larga, memoria estable, fallbacks medidos | Matriz 4 presets + replay medida en RTX 3060 (GPU 99 %). Soak 30 min, FPS A/B/C y AMD/Intel pendientes |
-| 11 | Distribución | Instalador, documentación, licencia y desinstalación limpia | Pendiente |
+| 11 | Distribución | Instalador, documentación, licencia y desinstalación limpia | Implementado (`v0.1.0`: MIT, `README.md`, ZIP `457 489` B, install/uninstall sin admin verificados). Firma digital y validaciones largas pendientes para publicación pública |
 
 **Primer MVP técnico:** fase 04 (vídeo + atajo).
 

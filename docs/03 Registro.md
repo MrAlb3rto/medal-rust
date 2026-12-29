@@ -252,5 +252,17 @@
   - RTX 3060 (driver `621.47`, GPU 99 %, PCIe 3.0 ×1): `720p30` `150/150` (`0` drops, `0,16 %` CPU, `p50 15,60 ms`), `720p60` `211/300` (`89` drops, `0,34 %` CPU, `p50 116,90 ms`), `1080p30` `150/150` (`0` drops, `0,08 %` CPU, `p50 16,00 ms`), `1080p60` `202/300` (`98` drops, `0,34 %` CPU, `p50 119,50 ms`), `--replay-test 1080p60 15 2 5 8` (`285` frames exportados en `1,04 s`, `0,50 %` CPU, `PTS err 0`).
 - Pendiente: soak ≥30 min en juego real, comparativa A/B/C FPS/1 % lows, GPUs AMD/Intel y confirmación para Fase 11 (Distribución).
 
+## 29/12/2026 — Sesión 16 · Antigravity · main · Fase 11 Distribución (v0.1.0)
+
+- Alberto validó los fixes de biblioteca/carpeta y autorizó Fase 11. `main` sincronizado con `origin/main` en `9d492c0`.
+- Archivos creados/modificados:
+  - `LICENSE` (MIT, 2026), `.gitignore` (`dist/`), `README.md` (guía completa `v0.1.0`).
+  - `scripts/package-release.ps1`, `scripts/install-local.ps1` y `scripts/uninstall-local.ps1` (por usuario sin admin, guardia de proceso por ruta destino, `SHA256SUMS.txt`, preserva clips/config por defecto).
+  - Docs actualizados: `00 Inicio`, `01 Estado`, `02 Roadmap`, `03 Registro` y nueva ficha `10 Fases/Fase 11 - Distribucion.md`.
+- Resultados reales:
+  - `.\scripts\package-release.ps1`: `dist\ClipApp-0.1.0-win11-x64.zip` (**`457 489` bytes**, SHA-256 `fd9233ab31589ff4b67e7fdd1fd6acd8a8da710f1c3b60c491cae2c9cb181d1a`).
+  - Ciclo aislado en `%TEMP%`: extracción → `install-local.ps1` → `SHA256_MATCH=True` (`29a9216a394b410c8bb78b1f65a25657b76f308cc8db2946849771869486aa20`) → `clipapp.exe --config-test` (`EXIT=0`) → `uninstall-local.ps1` (`INSTALLED_EXISTS_AFTER_UNINSTALL=False`).
+- Pendiente para publicación pública: firma digital Authenticode y validaciones ampliadas de Fase 10 (soak 30 min, FPS A/B/C, AMD/Intel, TDR físico).
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

@@ -2,27 +2,22 @@
 
 Actualizado: 29/12/2026
 
-**Fase activa** · [[10 Fases/Fase 10 - Rendimiento y Compatibilidad]] (benchmarks reales por preset y replay con GPU al 99 % + fix crash `RefCell` en biblioteca + selector nativo de carpeta `Examinar...`). Fase 09 validada por Alberto.
+**Fase activa** · [[10 Fases/Fase 11 - Distribucion]] (**v0.1.0** completada en todas las fases 00–11: `LICENSE`, `README.md`, empaquetado ZIP portable de `457 489` bytes, instalación/desinstalación por usuario verificadas en directorio aislado). Fases 00–09 validadas por Alberto; benchmarks sintéticos de Fase 10 medidos.
 
-## Sesión 15 · Antigravity · main · 29/12/2026
+## Sesión 16 · Antigravity · main · 29/12/2026
 
-- [x] Alberto confirmó que la galería va bien y pidió: (1) poder elegir carpeta de clips y (2) evitar crash al clicar clips sin portada. También autorizó pasar a Fase 10.
-- [x] **Fix crash `library_ui.rs`:** eliminada reentrada `RefCell` (`borrow_mut` mantenido durante `SetWindowTextW`/`SendMessageW`/`MFCreateSourceReaderFromURL`), añadido `catch_unwind` y etiqueta `"Sin portada"`.
-- [x] **Test `thumb.rs`:** `downscale_rejects_short_or_zero_stride_buffers`.
-- [x] **Selector de carpeta nativo (`config.rs`, `ui.rs`):** `pick_folder()` con `IFileOpenDialog` (`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR`) y botón **`Examinar...`** (guarda en `config.toml` y refresca biblioteca).
-- [x] Cero dependencias externas y cero features nuevas en `Cargo.toml`.
-- [x] `fmt`, `check`, **`51/51` tests** (`28` en `clip-core`, `23` en `clipapp`), `clippy -- -D warnings`, `release` (**`1 071 104` bytes**).
-- [x] **Benchmarks Fase 10 (RTX 3060, GPU 99 %, PCIe 3.0 ×1):**
-  - `720p30`: `150/150` (**0 drops**), `CPU 0,16 %`, `97,55 MiB`, `p50 15,60 ms`, `PTS err 0`.
-  - `720p60`: `211/300` (`89` drops), `CPU 0,34 %`, `99,16 MiB`, `p50 116,90 ms`, `PTS err 0`.
-  - `1080p30`: `150/150` (**0 drops**), `CPU 0,08 %`, `116,45 MiB`, `p50 16,00 ms`, `PTS err 0`.
-  - `1080p60`: `202/300` (`98` drops), `CPU 0,34 %`, `118,48 MiB`, `p50 119,50 ms`, `PTS err 0`.
-  - `--replay-test 1080p60 15 2 5 8`: `285` frames exportados (`6,883 s`, `1,04 s`), `CPU 0,50 %`, `evict_gops=1`, `PTS err 0`.
+- [x] Alberto validó los fixes de biblioteca/carpeta y autorizó avanzar a Fase 11. `main` sincronizado con `origin/main` (`9d492c0`).
+- [x] `LICENSE` (MIT, 2026) y `.gitignore` (`dist/`).
+- [x] `README.md` actualizado con guía de usuario completa, métricas reales, CLI, instalación/desinstalación y limitaciones honestas.
+- [x] `scripts/package-release.ps1`, `scripts/install-local.ps1` y `scripts/uninstall-local.ps1` (sin admin, guardia de proceso por ruta destino, `SHA256SUMS.txt`, conserva clips/config por defecto).
+- [x] `dist\ClipApp-0.1.0-win11-x64.zip` generado (**`457 489` bytes**, SHA-256 `fd9233ab31589ff4b67e7fdd1fd6acd8a8da710f1c3b60c491cae2c9cb181d1a`).
+- [x] Ciclo completo verificado en `%TEMP%`: extracción → `install-local.ps1` → `SHA256_MATCH=True` → `--config-test` (`EXIT=0`) → `uninstall-local.ps1` (`INSTALLED_EXISTS_AFTER_UNINSTALL=False`).
 
-## Pendiente
+## Pendiente antes de publicación pública
 
-- [ ] Probar manualmente botón **`Examinar...`** y clicar clips sin portada en `--ui` / `--library`.
-- [ ] Estabilidad ≥30 min en juego real, comparativa A/B/C FPS y 1 % lows, GPUs AMD/Intel y TDR físico.
+- [ ] Firma digital Authenticode si se comparte públicamente.
+- [ ] Pendientes de validación ampliada (Fase 10): estabilidad ≥30 min en juego real, comparativa A/B/C FPS/1 % lows, GPUs AMD/Intel y recuperación TDR física.
+- [ ] Opcional: `.\scripts\install-local.ps1` en `%LOCALAPPDATA%\ClipApp` cuando Alberto quiera instalarlo en su equipo.
 
 ## Coordinación
-Alberto, Codex y Antigravity · rama `main`. Sin edición paralela. **No avanzar a Fase 11** hasta confirmación de Alberto.
+Alberto, Codex y Antigravity · rama `main`. Sin edición paralela.

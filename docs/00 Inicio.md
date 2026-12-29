@@ -31,7 +31,8 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[10 Fases/Fase 08 - Confirmacion y Preview]]
 - [[10 Fases/Fase 09 - Biblioteca de Clips]]
 - [[10 Fases/Fase 10 - Rendimiento y Compatibilidad]]
+- [[10 Fases/Fase 11 - Distribucion]]
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-Probar **Examinar...** (selector de carpeta) y clicar clips sin portada en la biblioteca; revisar [[10 Fases/Fase 10 - Rendimiento y Compatibilidad]] antes de pasar a Fase 11 (Distribución).
+MVP `0.1.0` empaquetado (`dist/ClipApp-0.1.0-win11-x64.zip`). Ejecutar `.\scripts\install-local.ps1` si quieres instalarlo en `%LOCALAPPDATA%\ClipApp` o completar las validaciones largas pendientes de [[10 Fases/Fase 10 - Rendimiento y Compatibilidad]].

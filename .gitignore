@@ -33,6 +33,7 @@ credentials.*
 **/.cargo/credentials*
 .clips/
 clips/
+dist/
 captures/
 benchmarks/raw/
 docs/.obsidian/
