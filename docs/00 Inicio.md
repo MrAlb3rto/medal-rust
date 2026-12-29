@@ -25,7 +25,8 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[10 Fases/Fase 02 - Codificacion]]
 - [[10 Fases/Fase 03 - Replay Buffer]]
 - [[10 Fases/Fase 04 - Atajo Global]]
+- [[10 Fases/Fase 05 - Audio]]
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-Probar el atajo global `Ctrl+Alt+F8` dentro de un juego real según [[10 Fases/Fase 04 - Atajo Global]].
+Probar `--replay-pick 1080p60 15 2 30 --audio` (y opcional `--mic`) en juego real según [[10 Fases/Fase 05 - Audio]].

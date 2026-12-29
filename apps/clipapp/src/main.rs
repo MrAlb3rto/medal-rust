@@ -1,6 +1,7 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
 compile_error!("ClipApp requires Windows 11 x64/MSVC.");
 
+mod audio;
 mod capture;
 mod desktop;
 mod encoder;
@@ -113,7 +114,30 @@ fn main() -> Result<()> {
         platform()?;
         return desktop::self_test_hotkey(spec);
     }
-    let (args_clean, hotkey_opt) = extract_hotkey_flag(&args)?;
+    if matches!(args.as_slice(), [arg] if arg == "--audio-devices") {
+        let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
+        platform()?;
+        return audio::list_devices();
+    }
+    if let [arg, rest @ ..] = args.as_slice()
+        && arg == "--audio-test"
+    {
+        let secs = match rest {
+            [] => 4,
+            [raw] => raw
+                .to_string_lossy()
+                .parse::<u32>()
+                .ok()
+                .filter(|v| (1..=30).contains(v))
+                .ok_or_else(|| fail("Duración para --audio-test inválida (1-30 s)"))?,
+            _ => return Err(fail("Uso: --audio-test [segundos 1-30]")),
+        };
+        let _apartment = Apartment::new(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED)?;
+        platform()?;
+        let _mf = encoder::Runtime::new()?;
+        return encoder::audio_av_test(secs);
+    }
+    let (args_clean, hotkey_opt, audio_opts) = extract_flags(&args)?;
     let (mode, config, replay_secs) = match args_clean.as_slice() {
         [arg, options @ ..] if arg == "--replay-pick" => {
             let (cfg, clip_s, _) = parse_replay_args(options, false)?;
@@ -154,14 +178,19 @@ fn main() -> Result<()> {
     let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
     platform()?;
     let _mf = config.map(|_| encoder::Runtime::new()).transpose()?;
-    diagnose(mode, config, replay_secs, hotkey_opt)
+    diagnose(mode, config, replay_secs, hotkey_opt, audio_opts)
 }
 
-fn extract_hotkey_flag(
+fn extract_flags(
     args: &[std::ffi::OsString],
-) -> Result<(Vec<std::ffi::OsString>, Option<clip_core::hotkey::Hotkey>)> {
+) -> Result<(
+    Vec<std::ffi::OsString>,
+    Option<clip_core::hotkey::Hotkey>,
+    audio::AudioOptions,
+)> {
     let mut clean = Vec::with_capacity(args.len());
     let mut hotkey = None;
+    let mut audio_opts = audio::AudioOptions::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "--hotkey" {
@@ -174,11 +203,15 @@ fn extract_hotkey_flag(
             let parsed =
                 clip_core::hotkey::Hotkey::parse(&raw.to_string_lossy()).map_err(|m| fail(&m))?;
             hotkey = Some(parsed);
+        } else if arg == "--audio" {
+            audio_opts.system_loopback = true;
+        } else if arg == "--mic" {
+            audio_opts.microphone = true;
         } else {
             clean.push(arg.clone());
         }
     }
-    Ok((clean, hotkey))
+    Ok((clean, hotkey, audio_opts))
 }
 
 fn parse_replay_args(
@@ -229,7 +262,7 @@ fn parse_replay_args(
 
 fn help() {
     println!(
-        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. Esc o clic derecho para salir.\nSin audio. Solo los modos --encode-* y --replay-* escriben vídeo.\n  --encoders       Enumerar MFT H.264 hardware\n  --hotkey-test    Probar registro, conflicto y liberación de atajo global [COMBINACION]\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\n  --replay-test    Búfer circular GPU y exportación MP4 sin recodificar [preset] [Mbps] [GOP_s] [clip_s] [run_s]\n  --replay-pick    Captura en RAM (128 MiB). Atajo global (por defecto Ctrl+Alt+F8, editable con --hotkey)\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6 (replay: clip 30 s, --hotkey Ctrl+Alt+F8). Archivos en clips/.",
+        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. Esc o clic derecho para salir.\n  --encoders       Enumerar MFT H.264 hardware\n  --audio-devices  Listar dispositivos de audio (salida y micrófono)\n  --audio-test     Prueba A/V sintética 720p30 + AAC 440/554 Hz y verificación de sincronía [1-30 s]\n  --hotkey-test    Probar registro, conflicto y liberación de atajo global [COMBINACION]\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\n  --replay-test    Búfer circular GPU y exportación MP4 sin recodificar [preset] [Mbps] [GOP_s] [clip_s] [run_s]\n  --replay-pick    Captura en RAM (128 MiB). Atajo global (Ctrl+Alt+F8 / --hotkey). Opcionales: --audio (sistema) --mic (apagado por defecto)\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6 (replay: clip 30 s, --hotkey Ctrl+Alt+F8). Archivos en clips/.",
         clip_core::APP_NAME
     );
 }
@@ -303,6 +336,7 @@ fn diagnose(
     config: Option<encoder::Config>,
     replay_secs: Option<u32>,
     hotkey_opt: Option<clip_core::hotkey::Hotkey>,
+    audio_opts: audio::AudioOptions,
 ) -> Result<()> {
     let test = mode == Mode::Probe;
     let owner = Window::owner(config.is_some())?;
@@ -351,6 +385,30 @@ fn diagnose(
     } else {
         None
     };
+    let audio_handle = if replay_handle.is_some() && audio_opts.any() {
+        replay_secs.map(audio::AudioHandle::new)
+    } else {
+        None
+    };
+    let mut active_audio = match (&audio_handle, audio_opts.any()) {
+        (Some(ah), true) => Some(audio::AudioCapture::start(audio_opts, ah.clone())?),
+        _ => None,
+    };
+    if replay_handle.is_some() {
+        println!(
+            "Audio: sistema={} · micrófono={}",
+            if audio_opts.system_loopback {
+                "activo"
+            } else {
+                "desactivado"
+            },
+            if audio_opts.microphone {
+                "ACTIVO"
+            } else {
+                "desactivado"
+            }
+        );
+    }
     let (owner_wake, _wake_guard) = owner.wake_handle();
     let source = capture::Source::new(item, owner_wake)?;
     let mut tray = Tray::new(&owner)?;
@@ -361,9 +419,10 @@ fn diagnose(
         for r in results {
             match r {
                 Ok(s) => println!(
-                    "Clip guardado: {} ({} frames, {:.2}s, {} bytes, truncado={}, export={:?})",
+                    "Clip guardado: {} ({} frames, {} pkts audio, {:.2}s, {} bytes, truncado={}, export={:?})",
                     s.path.display(),
                     s.frames,
+                    s.audio_packets,
                     s.duration_secs,
                     s.bytes,
                     s.truncated,
@@ -400,6 +459,9 @@ fn diagnose(
                     return Err(fail("Formato o tamaño de textura inesperado"));
                 }
             }
+            if let Some(a) = active_audio.take() {
+                let _ = a.stop();
+            }
             if let Some(exp) = exporter {
                 report_exports(exp.finish());
             }
@@ -431,6 +493,9 @@ fn diagnose(
                     }
                     report.print(engine.stats())?;
                     engine.stop()?;
+                }
+                if let Some(a) = active_audio.take() {
+                    let _ = a.stop();
                 }
                 if let Some(exp) = exporter {
                     println!("Esperando exportaciones pendientes...");
@@ -465,11 +530,19 @@ fn diagnose(
                             } else {
                                 ""
                             };
-                            if let Err(e) = exp.save(snap, secs) {
+                            let audio_snap = match (&audio_handle, handle.origin_qpc()) {
+                                (Some(ah), Some(vqpc)) => ah.snapshot_aligned(
+                                    vqpc.saturating_add(snap.origin_pts),
+                                    snap.actual_duration_ticks,
+                                ),
+                                _ => None,
+                            };
+                            let audio_label = audio_snap.as_ref().map_or(0, |a| a.packets.len());
+                            if let Err(e) = exp.save(snap, audio_snap, secs) {
                                 eprintln!("{label}: no se pudo encolar clip: {e}");
                             } else {
                                 println!(
-                                    "{label} -> snapshot encolado en {:.3} ms ({frames} frames, {dur:.2}s{trunc})",
+                                    "{label} -> snapshot encolado en {:.3} ms ({frames} frames, {audio_label} pkts audio, {dur:.2}s{trunc})",
                                     t0.elapsed().as_secs_f64() * 1000.0
                                 );
                             }
@@ -502,6 +575,17 @@ fn diagnose(
                         rs.evicted_packets
                     );
                 }
+                if let Some(ah) = &audio_handle {
+                    let a = ah.stats();
+                    println!(
+                        "Audio buf: pkts={} {:.2}MiB dur={:.2}s evict={} drop={}",
+                        a.packets,
+                        a.bytes as f64 / 1_048_576.0,
+                        a.duration_ticks as f64 / 10_000_000.0,
+                        a.evicted_packets,
+                        a.dropped_invalid
+                    );
+                }
                 if !test
                     && replay_secs.is_none()
                     && config.is_some_and(|cfg| began.elapsed().as_secs() >= u64::from(cfg.seconds))
@@ -525,6 +609,9 @@ fn diagnose(
         }
 
         if let Some(engine) = active.take() {
+            if let Some(a) = active_audio.take() {
+                let _ = a.stop();
+            }
             let stats = engine.stop()?;
             if !test {
                 report.print(stats)?;
@@ -532,11 +619,17 @@ fn diagnose(
             if let Some(handle) = &replay_handle {
                 handle.reset();
             }
+            if let Some(ah) = &audio_handle {
+                ah.reset();
+            }
             tray.status(true)?;
             println!("Pausa. Sesión liberada.");
         } else {
             tray.status(false)?;
             report = Report::begin()?;
+            if let Some(ah) = &audio_handle {
+                active_audio = Some(audio::AudioCapture::start(audio_opts, ah.clone())?);
+            }
             active = Some(Capture::start(&source, config, replay_handle.clone())?);
             began = Instant::now();
             println!("Nueva sesión.");

@@ -190,6 +190,15 @@ Pruebas reales en RTX 3060 (`--replay-test`, patrón GPU en tiempo real → MFT 
 
 *Nota:* en la prueba de 1080p60 continuaban activos los procesos de carga externa (de ahí los descartes de cola). La exportación se completó sin bloquear el hilo de codificación y los clips se publicaron únicamente tras decodificación completa hasta EOS. Pendiente medir `--replay-pick` en juego real y ≥30 min con búfer lleno.
 
+## Fase 05 · Audio WASAPI + AAC-LC y sincronía A/V · 29/12/2026
+
+- `--audio-test 4` en RTX 3060 (`720p30` 8 Mbps + AAC-LC `48 kHz` estéreo `192 kbps` 440/554 Hz en reloj QPC común, multiplexado intercalado sin recodificar):
+  - Vídeo: `118/120` frames (`4,0000 s`), `Error máximo PTS = 0 × 100ns`, `2,46 MiB` en búfer.
+  - Audio: `188` paquetes AAC → PCM (`4,0107 s`), pico `8656/32767`, `EOS=true`.
+  - **Desfase A/V total: `10,67 ms`** (≈ medio bloque AAC de `21,33 ms`).
+  - MP4 generado: `clips/clip-720p30-4s-1798553571158532400.mp4` (`2 676 883` bytes).
+  - *Nota:* prueba sintética QPC; falta medir sincronía real en juego con `--audio` y `--mic`.
+
 ## Objetivos para pruebas posteriores
 
 Los objetivos son provisionalmente <3% CPU y <3% pérdida de FPS durante captura hardware, y memoria de proceso <150 MiB en preset 1080p60/30 s; no son resultados ni promesas. La memoria depende directamente del bitrate y la duración.

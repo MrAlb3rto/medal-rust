@@ -140,5 +140,24 @@
   - `--hotkey-test` (`Ctrl+Alt+F8`) y `--hotkey-test Alt+F9`: **PASS**, conflicto `0x80070581` detectado y liberado al salir. `--hotkey-test Ctrl+BadKey`: rechazado con `EXIT=1`.
 - Pendiente: validación interactiva de `Ctrl+Alt+F8` y pulsación mantenida dentro de un videojuego real, estabilidad ≥30 min y comparativa FPS.
 
+## 29/12/2026 — Sesión 10 · Antigravity · main · Fase 05 Audio (WASAPI + AAC-LC)
+
+- Alberto confirmó que el atajo global de Fase 04 funciona dentro del juego. Base `3a07f72`.
+- Archivos creados/modificados:
+  - `crates/clip-core/src/audio.rs` (nuevo) y `crates/clip-core/src/lib.rs`: `AudioRingBuffer` (`16 MiB`), `snapshot_aligned()`, mezcla estéreo `f32`, `f32_to_i16_stereo()` y `resample_to_stereo_f32()`.
+  - `apps/clipapp/Cargo.toml`: habilitada feature `Win32_Media_Audio` del mismo crate `windows` (0 dependencias externas nuevas).
+  - `apps/clipapp/src/audio/aac.rs` y `apps/clipapp/src/audio/mod.rs` (nuevos): encoder nativo Windows **AAC Encoder MFT** (`48 kHz` estéreo `192 kbps` LC), captura WASAPI shared-mode (`--audio` loopback, `--mic` apagado por defecto con consentimiento explícito), `--audio-devices` y `encode_sine_into()`.
+  - `apps/clipapp/src/encoder/{mod,replay}.rs` y `apps/clipapp/src/main.rs`: `origin_qpc` compartido entre vídeo y audio, multiplexado intercalado sin recodificar (`MF_READWRITE_DISABLE_CONVERTERS = 1`), `--audio-test [1-30]` y telemetría `Audio buf:`.
+  - Docs actualizados: `00 Inicio`, `01 Estado`, `02 Roadmap`, `03 Registro`, `06 Benchmarks` y nueva ficha `10 Fases/Fase 05 - Audio.md`.
+- Resultados reales:
+  - `cargo fmt --all -- --check`: OK.
+  - `cargo check --workspace --all-targets --locked --offline`: OK.
+  - `cargo test --workspace --locked --offline`: **33/33 OK** (`13` en `clip-core`, `20` en `clipapp`).
+  - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`: OK (0 avisos).
+  - `cargo build --release --locked --offline`: OK (`827 904` bytes).
+  - `--audio-devices`: `EXIT=0` (`8` salidas loopback, `3` micrófonos).
+  - `--audio-test 4`: `EXIT=0`, `118` frames H.264 `720p30` (`4,0000 s`, error PTS `0`) + `188` bloques AAC-LC (`4,0107 s`, pico `8656/32767`, `EOS=true`), **desfase A/V `10,67 ms`**.
+- Pendiente: prueba real en juego con `--audio` y `--audio --mic`, loopback por proceso (aislar de Discord/Spotify), nombres amigables en UI (Fase 07), estabilidad ≥30 min y comparativa FPS.
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

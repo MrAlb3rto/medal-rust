@@ -6,8 +6,8 @@
 | 01 | Captura WGC/D3D11 | Selección, frames, tiempos, ciclo de vida y estabilidad | Aceptación funcional del usuario 10/10. Recuperación física y medidas ampliadas pendientes |
 | 02 | Encoder H.264 hardware | Detectar y probar MFT hardware; generar stream válido; fallback explícito | Funcional (2 min OK en juego real). 30 min y comparativa FPS pendientes |
 | 03 | Replay buffer y MP4 | Guardar 15/30/60 s o duración personalizada con memoria acotada; exportar sin recodificar vídeo | Validado en uso real por Alberto (`S`/`F8`). Estabilidad 30 min pendiente |
-| 04 | Atajo global | Capturar al pulsar hotkey configurable; no duplicar por mantener tecla; respuesta rápida | Implementado (`Ctrl+Alt+F8`, `--hotkey`, `MOD_NOREPEAT`, `--hotkey-test` PASS). Pendiente prueba dentro de juego |
-| 05 | Audio | Audio de juego/proceso y micrófono opcional (apagado por defecto); sincronía audio/vídeo comprobada | Pendiente |
+| 04 | Atajo global | Capturar al pulsar hotkey configurable; no duplicar por mantener tecla; respuesta rápida | Validado en juego real por Alberto (`Ctrl+Alt+F8`). Primer MVP técnico completado |
+| 05 | Audio | Audio de juego/proceso y micrófono opcional (apagado por defecto); sincronía audio/vídeo comprobada | Implementado (WASAPI loopback + `--mic` opt-in + AAC-LC, desfase `10,67 ms` en `--audio-test`). Pendiente prueba real en juego |
 | 06 | Gestión de sesión | Elegir ventana, detección opcional, exigir selección si duda; pausa y recuperación | Pendiente |
 | 07 | Bandeja y configuración | Apariencia original; cerrar/ocultar a bandeja, restaurar, guardar config, salir de verdad | Pendiente |
 | 08 | Confirmación y preview | Aviso no intrusivo + miniatura real + sonido solo tras guardado; error diferenciado | Pendiente |

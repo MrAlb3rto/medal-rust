@@ -1,8 +1,11 @@
 //! In-memory replay sink and asynchronous zero-re-encode MP4 exporter.
 use super::*;
-use clip_core::replay::{
-    DEFAULT_REPLAY_MAX_BYTES, Packet, ReplayBuffer, ReplayConfig, ReplayStats, Snapshot,
-    StreamConfig,
+use clip_core::{
+    audio::AudioSnapshot,
+    replay::{
+        DEFAULT_REPLAY_MAX_BYTES, Packet, ReplayBuffer, ReplayConfig, ReplayStats, Snapshot,
+        StreamConfig,
+    },
 };
 use std::{
     fs::File,
@@ -46,6 +49,7 @@ struct ReplayState {
     buffer: ReplayBuffer,
     pending: Option<PendingPacket>,
     nominal_period: i64,
+    origin_qpc: Option<i64>,
 }
 
 impl ReplayHandle {
@@ -57,12 +61,25 @@ impl ReplayHandle {
                 buffer: ReplayBuffer::new(cfg),
                 pending: None,
                 nominal_period: TICKS / i64::from(fps.max(1)),
+                origin_qpc: None,
             })),
         })
     }
 
     pub fn default_budget(target_seconds: u32, fps: u32) -> Result<Self> {
         Self::new(target_seconds, DEFAULT_REPLAY_MAX_BYTES, fps)
+    }
+
+    /// Records the raw QPC timestamp of the first captured video frame in this segment.
+    pub fn set_origin_qpc(&self, qpc_pts: i64) {
+        let mut guard = self.state.lock().expect("replay lock");
+        if guard.origin_qpc.is_none() {
+            guard.origin_qpc = Some(qpc_pts);
+        }
+    }
+
+    pub fn origin_qpc(&self) -> Option<i64> {
+        self.state.lock().expect("replay lock").origin_qpc
     }
 
     pub fn stats(&self) -> ReplayStats {
@@ -87,6 +104,7 @@ impl ReplayHandle {
     pub fn reset(&self) {
         let mut guard = self.state.lock().expect("replay lock");
         guard.pending = None;
+        guard.origin_qpc = None;
         guard.buffer.clear();
     }
 }
@@ -293,6 +311,7 @@ impl ReplaySink {
 pub struct ExportSummary {
     pub path: PathBuf,
     pub frames: usize,
+    pub audio_packets: usize,
     pub duration_secs: f64,
     pub bytes: u64,
     pub truncated: bool,
@@ -302,6 +321,7 @@ pub struct ExportSummary {
 enum ExportMsg {
     Save {
         snapshot: Snapshot,
+        audio: Option<AudioSnapshot>,
         requested_seconds: u32,
     },
     Stop,
@@ -334,9 +354,10 @@ impl ReplayExporter {
                     match msg {
                         ExportMsg::Save {
                             snapshot,
+                            audio,
                             requested_seconds,
                         } => {
-                            let outcome = write_snapshot(snapshot, requested_seconds);
+                            let outcome = write_snapshot(snapshot, audio, requested_seconds);
                             let _ = res_tx.try_send(outcome);
                         }
                         ExportMsg::Stop => break,
@@ -352,9 +373,15 @@ impl ReplayExporter {
     }
 
     /// Enqueues a clip export without blocking capture or encoding.
-    pub fn save(&self, snapshot: Snapshot, requested_seconds: u32) -> Result<()> {
+    pub fn save(
+        &self,
+        snapshot: Snapshot,
+        audio: Option<AudioSnapshot>,
+        requested_seconds: u32,
+    ) -> Result<()> {
         match self.tx.try_send(ExportMsg::Save {
             snapshot,
+            audio,
             requested_seconds,
         }) {
             Ok(()) => Ok(()),
@@ -415,7 +442,11 @@ fn compressed_type(stream: &StreamConfig) -> Result<IMFMediaType> {
     }
 }
 
-fn write_snapshot(snapshot: Snapshot, requested_seconds: u32) -> Result<ExportSummary> {
+fn write_snapshot(
+    snapshot: Snapshot,
+    audio: Option<AudioSnapshot>,
+    requested_seconds: u32,
+) -> Result<ExportSummary> {
     let started = Instant::now();
     if snapshot.packets.is_empty() {
         return Err(fail("Snapshot de replay vacío"));
@@ -442,48 +473,85 @@ fn write_snapshot(snapshot: Snapshot, requested_seconds: u32) -> Result<ExportSu
         mp4::timestamp_file(&partial.with_extension("pts.tmp"))?,
     );
     let media_type = compressed_type(&snapshot.config)?;
+    let audio_media_type = audio
+        .as_ref()
+        .map(|a| crate::audio::aac::compressed_media_type(&a.config))
+        .transpose()?;
+    let audio_packet_count = audio.as_ref().map_or(0, |a| a.packets.len());
     let url = HSTRING::from(partial.as_os_str());
     let origin = snapshot.origin_pts;
     let mut total_bytes = 0u64;
 
-    // SAFETY: mux already-compressed H.264 packets with converters disabled.
-    // Zero re-encoding occurs. Every buffer lock is paired with Unlock.
+    // SAFETY: mux already-compressed H.264 (and optional AAC) packets with converters
+    // disabled. Zero re-encoding occurs. Every buffer Lock is paired with Unlock.
     let writer = unsafe {
         let a = attrs()?;
         a.SetUINT32(&MF_READWRITE_DISABLE_CONVERTERS, 1)?;
         let writer = MFCreateSinkWriterFromURL(&url, None, &a)
             .map_err(|e| mp4::media_error("MFCreateSinkWriterFromURL", &partial, e))?;
-        let stream = writer.AddStream(&media_type)?;
-        writer.SetInputMediaType(stream, &media_type, None)?;
+        let v_stream = writer.AddStream(&media_type)?;
+        writer.SetInputMediaType(v_stream, &media_type, None)?;
+        let a_stream = if let Some(amt) = &audio_media_type {
+            let s = writer.AddStream(amt)?;
+            writer.SetInputMediaType(s, amt, None)?;
+            Some(s)
+        } else {
+            None
+        };
         writer
             .BeginWriting()
             .map_err(|e| mp4::media_error("BeginWriting", &partial, e))?;
 
-        for packet in &snapshot.packets {
-            let rebased_pts = packet
-                .pts
-                .checked_sub(origin)
-                .ok_or_else(|| fail("Timestamp rebobinado inválido"))?;
-            let buf = MFCreateMemoryBuffer(packet.data.len() as u32)?;
+        let write_buf = |stream: u32, data: &[u8], pts: i64, dur: i64, key: bool| -> Result<()> {
+            let buf = MFCreateMemoryBuffer(data.len() as u32)?;
             let mut ptr = std::ptr::null_mut();
             buf.Lock(&mut ptr, None, None)?;
-            std::ptr::copy_nonoverlapping(packet.data.as_ptr(), ptr, packet.data.len());
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
             let _ = buf.Unlock();
-            buf.SetCurrentLength(packet.data.len() as u32)?;
+            buf.SetCurrentLength(data.len() as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buf)?;
-            sample.SetSampleTime(rebased_pts)?;
-            sample.SetSampleDuration(packet.duration)?;
-            if packet.keyframe {
+            sample.SetSampleTime(pts)?;
+            sample.SetSampleDuration(dur)?;
+            if key {
                 sample.SetUINT32(&MFSampleExtension_CleanPoint, 1)?;
             }
             writer
                 .WriteSample(stream, &sample)
-                .map_err(|e| mp4::media_error("WriteSample", &partial, e))?;
-            pts_writer
-                .write_all(&rebased_pts.to_le_bytes())
-                .map_err(|e| mp4::file_error("Escribir PTS del clip", &partial, e))?;
-            total_bytes += packet.data.len() as u64;
+                .map_err(|e| mp4::media_error("WriteSample", &partial, e))
+        };
+
+        // Interleave video and audio in ascending rebased PTS order.
+        let v_pkts = &snapshot.packets;
+        let a_pkts = audio.as_ref().map_or(&[][..], |a| a.packets.as_slice());
+        let mut vi = 0usize;
+        let mut ai = 0usize;
+        while vi < v_pkts.len() || ai < a_pkts.len() {
+            let next_v = v_pkts.get(vi).and_then(|p| p.pts.checked_sub(origin));
+            let next_a = a_pkts.get(ai).map(|p| p.qpc_pts);
+            let take_video = match (next_v, next_a) {
+                (Some(vp), Some(ap)) => vp <= ap,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            if take_video {
+                let p = &v_pkts[vi];
+                let rebased = next_v.ok_or_else(|| fail("Timestamp rebobinado inválido"))?;
+                write_buf(v_stream, &p.data, rebased, p.duration, p.keyframe)?;
+                pts_writer
+                    .write_all(&rebased.to_le_bytes())
+                    .map_err(|e| mp4::file_error("Escribir PTS del clip", &partial, e))?;
+                total_bytes += p.data.len() as u64;
+                vi += 1;
+            } else if let Some(stream) = a_stream {
+                let p = &a_pkts[ai];
+                write_buf(stream, &p.data, p.qpc_pts, p.duration, true)?;
+                total_bytes += p.data.len() as u64;
+                ai += 1;
+            } else {
+                break;
+            }
         }
         writer
             .Finalize()
@@ -522,6 +590,7 @@ fn write_snapshot(snapshot: Snapshot, requested_seconds: u32) -> Result<ExportSu
     Ok(ExportSummary {
         path: dest,
         frames: snapshot.packets.len(),
+        audio_packets: audio_packet_count,
         duration_secs: snapshot.actual_duration_ticks as f64 / TICKS as f64,
         bytes: total_bytes,
         truncated: snapshot.truncated,

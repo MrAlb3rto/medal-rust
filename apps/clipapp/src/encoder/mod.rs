@@ -246,6 +246,7 @@ pub struct Pipeline {
     send: SyncSender<Message>,
     worker: Option<JoinHandle<Result<()>>>,
     progress: Arc<Mutex<Progress>>,
+    replay_origin: Option<ReplayHandle>,
     timeline: Timeline,
     received: u64,
     rate_drop: u64,
@@ -270,6 +271,7 @@ impl Pipeline {
         let (ready, started) = mpsc::sync_channel(1);
         let progress = Arc::new(Mutex::new(Progress::default()));
         let snapshot = progress.clone();
+        let replay_origin = replay.clone();
         let worker = thread::Builder::new()
             .name("mf-h264".into())
             .spawn(move || {
@@ -294,6 +296,7 @@ impl Pipeline {
             send,
             worker: Some(worker),
             progress,
+            replay_origin,
             timeline: Timeline::default(),
             received: 0,
             rate_drop: 0,
@@ -350,10 +353,16 @@ impl Pipeline {
     ) -> Result<()> {
         self.check()?;
         self.received += 1;
-        let Some(pts) = self.timeline.take(pts, self.config.fps) else {
+        let raw_pts = pts;
+        let Some(pts) = self.timeline.take(raw_pts, self.config.fps) else {
             self.rate_drop += 1;
             return Ok(());
         };
+        if pts == 0
+            && let Some(handle) = &self.replay_origin
+        {
+            handle.set_origin_qpc(raw_pts);
+        }
         if pts >= i64::from(self.config.seconds) * TICKS {
             self.rate_drop += 1;
             return Ok(());
@@ -526,7 +535,7 @@ pub fn replay_synthetic(config: Config, clip_seconds: u32, run_seconds: u32) -> 
                 snap.actual_duration_ticks as f64 / TICKS as f64,
                 snap.truncated
             );
-            exporter.save(snap, clip_seconds)?;
+            exporter.save(snap, None, clip_seconds)?;
             saved = true;
         }
     }
@@ -541,7 +550,7 @@ pub fn replay_synthetic(config: Config, clip_seconds: u32, run_seconds: u32) -> 
             snap.actual_duration_ticks as f64 / TICKS as f64,
             snap.truncated
         );
-        exporter.save(snap, clip_seconds)?;
+        exporter.save(snap, None, clip_seconds)?;
     }
     report.resources("Fin replay:")?;
     pipe.finish()?;
@@ -552,14 +561,147 @@ pub fn replay_synthetic(config: Config, clip_seconds: u32, run_seconds: u32) -> 
     for res in results {
         let summary = res?;
         println!(
-            "Clip replay guardado: {} ({} frames, {:.3}s, {} bytes, truncado={}, export={:?})",
+            "Clip replay guardado: {} ({} frames, {} audio pkts, {:.3}s, {} bytes, truncado={}, export={:?})",
             summary.path.display(),
             summary.frames,
+            summary.audio_packets,
             summary.duration_secs,
             summary.bytes,
             summary.truncated,
             summary.elapsed
         );
+    }
+    Ok(())
+}
+
+/// End-to-end A/V sync test: encodes synthetic 720p30 video + 440/554 Hz AAC
+/// audio on the same QPC clock, muxes both with zero re-encoding, and decodes
+/// both tracks back via `MFCreateSourceReaderFromURL` to verify sync.
+pub fn audio_av_test(seconds: u32) -> Result<()> {
+    let cfg = Config::parse(&[
+        "720p30".into(),
+        "8".into(),
+        "2".into(),
+        seconds.to_string().into(),
+    ])?;
+    let video_handle = ReplayHandle::default_budget(seconds, cfg.fps)?;
+    let audio_handle = crate::audio::AudioHandle::new(seconds);
+    let exporter = ReplayExporter::start()?;
+    let (device, _wrapper) = crate::capture::device()?;
+    let mut pipe = Pipeline::start(&device, cfg, Some(video_handle.clone()))?;
+    let pattern = gpu::Pattern::new(&device, (cfg.width, cfg.height))?;
+    let origin_qpc = {
+        let mut freq = 0i64;
+        let mut counter = 0i64;
+        // SAFETY: writable stack slots for QPC epoch reference.
+        unsafe {
+            windows::Win32::System::Performance::QueryPerformanceFrequency(&mut freq)?;
+            windows::Win32::System::Performance::QueryPerformanceCounter(&mut counter)?;
+        }
+        ((i128::from(counter) * i128::from(TICKS)) / i128::from(freq)) as i64
+    };
+    let aac_count = crate::audio::encode_sine_into(&audio_handle, origin_qpc, seconds)?;
+    println!("AAC sintético generado: {aac_count} paquetes (48 kHz estéreo 192 kbps)");
+
+    let start = Instant::now();
+    for index in 0..cfg.fps * cfg.seconds {
+        let rel = i64::from(index) * TICKS / i64::from(cfg.fps);
+        thread::sleep(Duration::from_nanos(rel as u64 * 100).saturating_sub(start.elapsed()));
+        pattern.draw(index);
+        pipe.enqueue(
+            &pattern.texture,
+            (cfg.width, cfg.height),
+            origin_qpc + rel,
+            false,
+        )?;
+    }
+    thread::sleep(Duration::from_secs(u64::from(seconds)).saturating_sub(start.elapsed()));
+    pipe.finish()?;
+
+    let vsnap = video_handle
+        .snapshot(seconds)
+        .ok_or_else(|| fail("Sin frames de vídeo para audio-test"))?;
+    let v_origin = video_handle.origin_qpc().unwrap_or(origin_qpc) + vsnap.origin_pts;
+    let asnap = audio_handle
+        .snapshot_aligned(v_origin, vsnap.actual_duration_ticks)
+        .ok_or_else(|| fail("Sin paquetes de audio alineados para audio-test"))?;
+    println!(
+        "Snapshot A/V: vídeo={} frames ({:.3}s) audio={} pkts",
+        vsnap.packets.len(),
+        vsnap.actual_duration_ticks as f64 / TICKS as f64,
+        asnap.packets.len()
+    );
+    exporter.save(vsnap, Some(asnap), seconds)?;
+    let results = exporter.finish();
+    let summary = results
+        .into_iter()
+        .next()
+        .ok_or_else(|| fail("Exportador no devolvió resultado"))??;
+    println!(
+        "MP4 A/V guardado: {} ({} frames vídeo, {} pkts audio, {:.3}s, {} bytes)",
+        summary.path.display(),
+        summary.frames,
+        summary.audio_packets,
+        summary.duration_secs,
+        summary.bytes
+    );
+    verify_audio_track(&summary.path, summary.duration_secs)?;
+    Ok(())
+}
+
+fn verify_audio_track(path: &std::path::Path, video_dur_secs: f64) -> Result<()> {
+    use windows::core::HSTRING;
+    let url = HSTRING::from(path.as_os_str());
+    let stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+    // SAFETY: reopen finalized MP4 and decode the AAC track to PCM to confirm
+    // valid container metadata, non-silent audio, and A/V duration alignment.
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(&url, None)?;
+        let out_type = MFCreateMediaType()?;
+        out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        out_type.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+        reader.SetCurrentMediaType(stream, None, &out_type)?;
+        let mut count = 0u64;
+        let mut end = 0i64;
+        let mut eos = false;
+        let mut peak = 0i16;
+        for _ in 0..10_000 {
+            let mut flags = 0u32;
+            let mut sample = None;
+            reader.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+            if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+                return Err(fail("Error decodificando pista AAC del MP4"));
+            }
+            if let Some(s) = sample {
+                let pts = s.GetSampleTime()?;
+                let dur = s.GetSampleDuration()?;
+                end = end.max(pts + dur);
+                let mem = s.ConvertToContiguousBuffer()?;
+                let mut ptr = std::ptr::null_mut();
+                let mut len = 0u32;
+                mem.Lock(&mut ptr, None, Some(&mut len))?;
+                let samples = std::slice::from_raw_parts(ptr.cast::<i16>(), len as usize / 2);
+                for &v in samples {
+                    peak = peak.max(v.saturating_abs());
+                }
+                let _ = mem.Unlock();
+                count += 1;
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                eos = true;
+                break;
+            }
+        }
+        let audio_dur = end as f64 / TICKS as f64;
+        let skew_ms = (audio_dur - video_dur_secs).abs() * 1000.0;
+        println!(
+            "Decodificado AAC->PCM: bloques={count} duración={audio_dur:.4}s pico={peak}/32767 desfase_AV={skew_ms:.2}ms EOS={eos}"
+        );
+        if !eos || count == 0 || peak == 0 || skew_ms > 100.0 {
+            return Err(fail(&format!(
+                "Validación AAC/sincronía fallida (eos={eos}, bloques={count}, pico={peak}, desfase={skew_ms:.2}ms)"
+            )));
+        }
     }
     Ok(())
 }
