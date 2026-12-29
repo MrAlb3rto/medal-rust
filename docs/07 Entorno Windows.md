@@ -26,4 +26,4 @@ Para instalar componentes ausentes usar `rustup component add rustfmt clippy`. L
 
 ## Git privado
 
-Al inicio de fase 02 se observó `origin` en GitHub para `MrAlb3rto/medal-rust`. La referencia local origin/main coincidía con 32d2a55. La visibilidad remota no se consultó. Sin push durante esta fase.
+Al inicio de fase 02 se observó `origin` en GitHub para `MrAlb3rto/medal-rust`. La referencia local origin/main coincidía con 32d2a55. En la revisión de `a530556` del 29/12/2026 se comprobó `full_name`, `private=true`, `visibility=private`, rama principal `main` y permiso de escritura en la API de GitHub con la sesión Git local. `git ls-remote` confirmó `a530556` en el servidor antes de los cambios. Verificar de nuevo antes de cada envío.

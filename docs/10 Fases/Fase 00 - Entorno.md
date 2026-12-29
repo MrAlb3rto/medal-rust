@@ -7,6 +7,6 @@ Estado al 29/12/2026 · Parte local verificada. Falta sincronización privada pa
 - [x] Hardware y referencia registrados en [[06 Benchmarks]].
 - [x] Bootstrap original con check, test 1/1, fmt, Clippy estricto y ejecución correctos.
 - [x] Revisar exclusiones de compilación, clips, temporales, secretos y estado personal del vault.
-- [ ] Vincular y verificar GitHub privado y sincronizar con autorización de Alberto.
+- [x] GitHub privado autorizado comprobado por API y sincronización de `main` en `a530556` verificada con `git ls-remote` antes de la revisión.
 
-Hito inicial ae18adc. Al iniciar fase 02 ya existe origin y origin/main local apunta a 32d2a55. No se verificó la privacidad del servidor ni se publicó desde esta sesión. Ver [[03 Registro]].
+Hito inicial ae18adc. Al iniciar fase 02 ya existe origin y origin/main local apunta a 32d2a55. En la sesión 7 se verificó el servidor y su privacidad. Ver [[03 Registro]].

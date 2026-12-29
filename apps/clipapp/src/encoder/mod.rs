@@ -90,6 +90,7 @@ mod transform;
 pub(crate) use mp4::check_output;
 
 use crate::Apartment;
+use std::sync::{Arc, Mutex};
 use std::{
     sync::mpsc::{self, Receiver, SyncSender},
     thread::{self, JoinHandle},
@@ -97,6 +98,7 @@ use std::{
 };
 use windows::Win32::{Graphics::Direct3D11::*, System::WinRT::RO_INIT_MULTITHREADED};
 
+const MAX_SECONDS: u32 = 3600;
 const QUEUE_DEPTH: usize = 4;
 const TICKS: i64 = 10_000_000;
 #[derive(Clone, Copy, Debug)]
@@ -127,7 +129,7 @@ impl Config {
                 .parse::<u32>()
                 .ok()
                 .filter(|n| (1..=limit).contains(n))
-                .ok_or_else(|| fail("Usa Mbps 1-100, GOP 1-10 s y duración 1-30 s (enteros)"))
+                .ok_or_else(|| fail("Usa Mbps 1-100, GOP 1-10 s y duración 1-3600 s (enteros)"))
         };
         if args.len() > 4 {
             return Err(fail("Demasiados argumentos"));
@@ -138,7 +140,7 @@ impl Config {
             fps,
             bitrate: number(1, "15", 100)? * 1_000_000,
             gop: number(2, "2", 10)? * fps,
-            seconds: number(3, "6", 30)?,
+            seconds: number(3, "6", MAX_SECONDS)?,
         })
     }
     fn period(self) -> i64 {
@@ -189,8 +191,44 @@ enum Message {
     End,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Progress {
+    received: u64,
+    rate_drop: u64,
+    busy_drop: u64,
+    stale: u64,
+    encoded: u64,
+    total: Duration,
+    mft: Duration,
+    elapsed: Duration,
+}
+impl Progress {
+    pub fn print(self) {
+        let seconds = self.elapsed.as_secs_f64().max(1e-6);
+        let ms = 1000. / self.encoded.max(1) as f64;
+        println!(
+            "H264 t={seconds:.2}s entrada={} salida={} fps_in={:.2} fps_out={:.2} descartes_cadencia={} descartes_cola={} descartes_obsoletos={} latencia_media_ms={:.3} mft_media_ms={:.3}",
+            self.received,
+            self.encoded,
+            self.received as f64 / seconds,
+            self.encoded as f64 / seconds,
+            self.rate_drop,
+            self.busy_drop,
+            self.stale,
+            self.total.as_secs_f64() * ms,
+            self.mft.as_secs_f64() * ms
+        );
+    }
+}
+
 trait Backend {
-    fn run(&mut self, rx: Receiver<Message>, free_tx: SyncSender<Nv12Slot>) -> Result<()>;
+    fn run(
+        &mut self,
+        rx: Receiver<Message>,
+        free_tx: SyncSender<Nv12Slot>,
+        progress: Arc<Mutex<Progress>>,
+        ready: SyncSender<()>,
+    ) -> Result<()>;
 }
 
 pub struct Pipeline {
@@ -201,6 +239,7 @@ pub struct Pipeline {
     converter: Option<gpu::Converter>,
     send: SyncSender<Message>,
     worker: Option<JoinHandle<Result<()>>>,
+    progress: Arc<Mutex<Progress>>,
     timeline: Timeline,
     received: u64,
     rate_drop: u64,
@@ -219,13 +258,14 @@ impl Pipeline {
         let dev = device.clone();
         let notify = send.clone();
         let (ready, started) = mpsc::sync_channel(1);
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let snapshot = progress.clone();
         let worker = thread::Builder::new()
             .name("mf-h264".into())
             .spawn(move || {
                 let _apt = Apartment::new(RO_INIT_MULTITHREADED)?;
                 let mut backend = transform::Hardware::open(dev, config, notify)?;
-                let _ = ready.send(());
-                backend.run(rx, free_tx)
+                backend.run(rx, free_tx, snapshot, ready)
             })
             .map_err(|e| fail(&e.to_string()))?;
         if started.recv().is_err() {
@@ -243,12 +283,24 @@ impl Pipeline {
             converter: None,
             send,
             worker: Some(worker),
+            progress,
             timeline: Timeline::default(),
             received: 0,
             rate_drop: 0,
             busy_drop: 0,
             convert_time: Duration::ZERO,
             began: Instant::now(),
+        })
+    }
+
+    pub fn snapshot(&self) -> Option<Progress> {
+        let output = *self.progress.try_lock().ok()?;
+        Some(Progress {
+            received: self.received,
+            rate_drop: self.rate_drop,
+            busy_drop: self.busy_drop,
+            elapsed: self.began.elapsed(),
+            ..output
         })
     }
 
@@ -297,7 +349,13 @@ impl Pipeline {
             return Ok(());
         }
 
-        let Some(slot) = self.take_slot(fixture)? else {
+        let Some(slot) = self.take_slot(fixture).or_else(|e| {
+            // A disconnected allocator can be the first symptom of an I/O
+            // failure. Join to propagate the worker's original diagnostic.
+            self.join()?;
+            Err(e)
+        })?
+        else {
             if fixture || pts == 0 {
                 return Err(fail(
                     "El pool NV12 no pudo entregar una muestra obligatoria",
@@ -390,6 +448,7 @@ pub fn synthetic(config: Config, fixture: bool) -> Result<()> {
     let pattern = gpu::Pattern::new(&device, (config.width, config.height))?;
     let start = Instant::now();
     let report = crate::metrics::Report::begin()?;
+    let mut last_report = Instant::now();
     for index in 0..config.fps * config.seconds {
         let pts = i64::from(index) * TICKS / i64::from(config.fps);
         if !fixture {
@@ -402,13 +461,20 @@ pub fn synthetic(config: Config, fixture: bool) -> Result<()> {
             pts,
             fixture,
         )?;
+        if last_report.elapsed() >= Duration::from_secs(5) {
+            report.resources("Generación y codificación")?;
+            if let Some(progress) = pipe.snapshot() {
+                progress.print();
+            }
+            last_report = Instant::now();
+        }
     }
     if !fixture {
         thread::sleep(
             Duration::from_secs(u64::from(config.seconds)).saturating_sub(start.elapsed()),
         );
     }
-    report.resources()?;
+    report.resources("Generación y codificación")?;
     pipe.finish()
 }
 
@@ -460,6 +526,19 @@ mod tests {
         }
         assert!(Config::parse(&["1080p120".into()]).is_err());
     }
+    #[test]
+    fn diagnostic_seconds_are_bounded_to_one_hour() {
+        for seconds in [0, 1, 30, 31, 1800, 3600, 3601, u32::MAX] {
+            let cfg = Config::parse(&[
+                "1080p60".into(),
+                "15".into(),
+                "2".into(),
+                seconds.to_string().into(),
+            ]);
+            assert_eq!(cfg.is_ok(), (1..=3600).contains(&seconds));
+        }
+    }
+
     #[test]
     fn clock_keeps_wgc_gaps_and_rejects_reversals() {
         let mut t = Timeline::default();

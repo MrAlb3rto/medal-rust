@@ -2,9 +2,9 @@
 
 | Fase | Entrega | Criterio de aceptación | Estado |
 |---|---|---|---|
-| 00 | Entorno + vault + Git | build/fmt/test/clippy, arranque y repo privado sincronizado | origin/main local en 32d2a55 al inicio, privacidad sin comprobar |
+| 00 | Entorno + vault + Git | build/fmt/test/clippy, arranque y repo privado sincronizado | Privacidad y permisos confirmados por API, main remoto en a530556 antes del hito |
 | 01 | Captura WGC/D3D11 | Selección, frames, tiempos, ciclo de vida y estabilidad | Aceptación funcional del usuario 10/10. Recuperación física y medidas ampliadas pendientes |
-| 02 | Encoder H.264 hardware | Detectar y probar MFT hardware; generar stream válido; fallback explícito | Auditado y optimizado (NV12 directo, −30,6 % VRAM, −69,9 % 3D). Pendientes juego real, 30 min y `1080p60` sin carga 3D externa |
+| 02 | Encoder H.264 hardware | Detectar y probar MFT hardware; generar stream válido; fallback explícito | Diagnóstico 1–3600 s, medición GPU 5/5, juego visual 30 s OK. Pendientes estabilidad 30 min y FPS comparados |
 | 03 | Replay buffer y MP4 | Guardar 15/30/60 s o duración personalizada con memoria acotada; exportar sin recodificar vídeo | Pendiente |
 | 04 | Atajo global | Capturar al pulsar hotkey configurable; no duplicar por mantener tecla; respuesta rápida | Pendiente |
 | 05 | Audio | Audio de juego/proceso y micrófono opcional (apagado por defecto); sincronía audio/vídeo comprobada | Pendiente |

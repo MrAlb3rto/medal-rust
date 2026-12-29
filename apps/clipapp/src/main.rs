@@ -89,14 +89,22 @@ fn main() -> Result<()> {
         let _mf = encoder::Runtime::new()?;
         return encoder::list();
     }
-    let (test, config) = match args.as_slice() {
+    let (mode, config) = match args.as_slice() {
         [arg, options @ ..] if arg == "--encode-pick" => {
-            (false, Some(encoder::Config::parse(options)?))
+            (Mode::Pick, Some(encoder::Config::parse(options)?))
         }
-        [arg] if arg == "--encode-external" => {
-            (false, Some(encoder::Config::parse(&["720p30".into()])?))
-        }
-        [arg] if arg == "--encode-window" => (true, Some(encoder::Config::parse(&[])?)),
+        [arg] if arg == "--encode-external" => (
+            Mode::External,
+            Some(encoder::Config::parse(&["720p30".into()])?),
+        ),
+        [arg, options @ ..] if arg == "--encode-window" => (
+            if options.is_empty() {
+                Mode::Probe
+            } else {
+                Mode::TimedWindow
+            },
+            Some(encoder::Config::parse(options)?),
+        ),
         [] => {
             help();
             return Ok(());
@@ -105,8 +113,8 @@ fn main() -> Result<()> {
             help();
             return Ok(());
         }
-        [arg] if arg == "--pick" => (false, None),
-        [arg] if arg == "--self-test" => (true, None),
+        [arg] if arg == "--pick" => (Mode::Pick, None),
+        [arg] if arg == "--self-test" => (Mode::Probe, None),
         _ => {
             help();
             return Err(fail("Argumentos no válidos"));
@@ -115,12 +123,12 @@ fn main() -> Result<()> {
     let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
     platform()?;
     let _mf = config.map(|_| encoder::Runtime::new()).transpose()?;
-    diagnose(test, config, args[0] == "--encode-external")
+    diagnose(mode, config)
 }
 
 fn help() {
     println!(
-        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. Esc o clic derecho para salir.\nSin audio. Solo los modos --encode-* escriben vídeo.\n  --encoders       Enumerar MFT H.264 hardware\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC con resize y pausa a MP4\n  --encode-pick    Seleccionar y guardar un MP4 corto por sesión\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos]\nValores iniciales: 1080p60 15 2 6. Archivos en clips/.",
+        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. Esc o clic derecho para salir.\nSin audio. Solo los modos --encode-* escriben vídeo.\n  --encoders       Enumerar MFT H.264 hardware\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6. Archivos en clips/.",
         clip_core::APP_NAME
     );
 }
@@ -178,14 +186,23 @@ impl Probe {
     }
 }
 
-fn diagnose(test: bool, config: Option<encoder::Config>, external: bool) -> Result<()> {
-    let owner = Window::owner()?;
+#[derive(PartialEq)]
+enum Mode {
+    Pick,
+    External,
+    Probe,
+    TimedWindow,
+}
+
+fn diagnose(mode: Mode, config: Option<encoder::Config>) -> Result<()> {
+    let test = mode == Mode::Probe;
+    let owner = Window::owner(config.is_some())?;
     let mut fixture = None;
-    let (mut probe, item) = if external {
+    let (mut probe, item) = if mode == Mode::External {
         let (child, item) = desktop::external_fixture()?;
         fixture = Some(child);
         (None, item)
-    } else if test {
+    } else if test || mode == Mode::TimedWindow {
         let (window, item) = owner.test_source()?;
         (
             Some(Probe {
@@ -244,7 +261,7 @@ fn diagnose(test: bool, config: Option<encoder::Config>, external: bool) -> Resu
                 }
                 println!("PASS: fuente WinForms externa cerrada.");
             }
-            if let Some(probe) = probe {
+            if test && let Some(probe) = probe {
                 if probe.window.is_some() {
                     return Err(fail("Cierre prematuro de fuente"));
                 }
@@ -255,7 +272,13 @@ fn diagnose(test: bool, config: Option<encoder::Config>, external: bool) -> Resu
         match event {
             Event::Exit => {
                 if let Some(engine) = active {
-                    report.print(engine.stop()?)?;
+                    if config.is_some() {
+                        println!(
+                            "Fin anticipado. Drenando y verificando el MP4. Espera la confirmación antes de cerrar la consola."
+                        );
+                    }
+                    report.print(engine.stats())?;
+                    engine.stop()?;
                 }
                 if test {
                     return Err(fail("Autoprueba interrumpida"));
@@ -279,6 +302,9 @@ fn diagnose(test: bool, config: Option<encoder::Config>, external: bool) -> Resu
                 {
                     engine.stop()?;
                     return Ok(());
+                }
+                if !test {
+                    continue;
                 }
                 let Some(probe) = &mut probe else {
                     continue;

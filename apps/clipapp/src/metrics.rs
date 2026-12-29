@@ -67,7 +67,7 @@ fn cpu_percent(ticks: u64, seconds: f64, processors: u32) -> f64 {
 }
 
 impl Report {
-    pub fn resources(&self) -> Result<()> {
+    pub fn resources(&self, label: &str) -> Result<()> {
         let now = Sample::read()?;
         let seconds = (now.time - self.start.time).as_secs_f64().max(1e-9);
         let cpu = cpu_percent(
@@ -76,7 +76,7 @@ impl Report {
             self.processors,
         );
         println!(
-            "Proceso durante generación y codificación: {seconds:.3}s CPU={cpu:.2}% privada={:.2}MiB WS={:.2}MiB handles={}",
+            "{label} {seconds:.3}s CPU={cpu:.2}% privada={:.2}MiB WS={:.2}MiB handles={}",
             now.private as f64 / 1048576.,
             now.working as f64 / 1048576.,
             now.handles
@@ -125,6 +125,9 @@ impl Report {
             working: now.working,
             handles: now.handles,
         };
+        if let Some(progress) = stats.encoder {
+            progress.print();
+        }
         let mib = 1_048_576.0;
         let latency = stats.mean_wake_ms().map_or_else(
             || "n/d".to_owned(),

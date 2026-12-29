@@ -5,18 +5,26 @@ param(
     [string]$Preset = 'capture'
 )
 $ErrorActionPreference = 'Stop'
-$exe = Join-Path $PSScriptRoot '..\target\release\clipapp.exe'
+$root = Split-Path -Parent $PSScriptRoot
+$exe = Join-Path $root 'target\release\clipapp.exe'
 if (-not (Test-Path -LiteralPath $exe)) {
     throw 'Build first with cargo build --release --locked'
 }
 $options = if ($Preset -eq 'capture') { '--self-test' } else { "--encode-test $Preset 15 2 7" }
 $start = [System.Diagnostics.ProcessStartInfo]::new($exe, $options)
 $start.UseShellExecute = $false
+# .NET's current directory can differ from $PWD after Set-Location.
+# ClipApp and its verifier resolve clips/ relative to this directory.
+$start.WorkingDirectory = $root
 $start.RedirectStandardOutput = $true
 $start.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+$start.RedirectStandardError = $true
+$start.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 $process = [System.Diagnostics.Process]::Start($start)
 try {
     $output = $process.StandardOutput.ReadToEndAsync()
+    $diagnostics = $process.StandardError.ReadToEndAsync()
+    "ClipApp PID=$($process.Id) cwd=$root"
     $prefix = "pid_$($process.Id)_"
     $paths = @(
         "\GPU Engine($prefix*)\Utilization Percentage"
@@ -57,9 +65,13 @@ try {
     if (-not $engines -or -not $memory) { throw 'Missing valid GPU engine or memory counters' }
     if ($Preset -ne 'capture' -and -not $encode) { Write-Warning 'No positive Video Encode sample attributed to this PID.' }
 } finally {
-    if (-not $process.WaitForExit(20000)) { throw 'Timeout waiting for ClipApp' }
-    $output.GetAwaiter().GetResult()
-    $code = $process.ExitCode
-    $process.Dispose()
-    if ($code -ne 0) { throw "ClipApp exited with code $code" }
+    try {
+        if (-not $process.WaitForExit(20000)) { throw 'Timeout waiting for ClipApp' }
+        $output.GetAwaiter().GetResult()
+        $stderr = $diagnostics.GetAwaiter().GetResult()
+        if ($stderr) { [Console]::Error.Write($stderr) }
+        if ($process.ExitCode -ne 0) { throw "ClipApp exited with code $($process.ExitCode) (cwd=$root)" }
+    } finally {
+        $process.Dispose()
+    }
 }

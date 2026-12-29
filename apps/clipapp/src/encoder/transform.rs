@@ -256,12 +256,25 @@ impl Hardware {
 }
 
 impl Backend for Hardware {
-    fn run(&mut self, rx: Receiver<Message>, free_tx: SyncSender<Nv12Slot>) -> Result<()> {
+    fn run(
+        &mut self,
+        rx: Receiver<Message>,
+        free_tx: SyncSender<Nv12Slot>,
+        snapshot: Arc<Mutex<Progress>>,
+        ready: SyncSender<()>,
+    ) -> Result<()> {
         self.listen()?;
         self.message(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING)?;
         self.message(MFT_MESSAGE_NOTIFY_START_OF_STREAM)?;
         let mut slots: Vec<Option<IMFSample>> = vec![None; QUEUE_DEPTH];
         self.refill_slots(&mut slots, &free_tx, false)?;
+        // PTS zero is mandatory. Do not race its producer against pool setup.
+        if slots.iter().all(Option::is_none) {
+            return Err(fail("El encoder no obtuvo la primera superficie NV12"));
+        }
+        ready
+            .send(())
+            .map_err(|_| fail("Inicio de captura cancelado"))?;
         let mut frames: VecDeque<Frame> = VecDeque::with_capacity(QUEUE_DEPTH);
         let mut pending = VecDeque::with_capacity(32);
         let mut credits = 0usize;
@@ -302,6 +315,9 @@ impl Backend for Hardware {
                     if credits == 0 && progress.elapsed() > Duration::from_secs(5) {
                         return Err(fail("El MFT no solicita más datos"));
                     }
+                    if frames.len() >= QUEUE_DEPTH {
+                        return Err(fail("El encoder excedió la cola de superficies NV12"));
+                    }
                     frames.push_back(frame);
                 }
                 Message::End => ending = true,
@@ -323,6 +339,9 @@ impl Backend for Hardware {
                                     .pop_front()
                                     .ok_or_else(|| fail("MFT produjo una muestra inesperada"))?;
                                 output.packet(&self.transform, sample, pts, arrival, submitted)?;
+                                if let Ok(mut stats) = snapshot.try_lock() {
+                                    *stats = output.progress(stale);
+                                }
                                 mux_time += tick.elapsed();
                             }
                         }

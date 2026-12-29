@@ -28,6 +28,13 @@ No se han medido copias internas de WGC, asignaciones del controlador ni correcc
 5. `encoder/mp4.rs` verifica orden FIFO, `PTS = DTS`, claves IDR, cabecera SPS/PPS y añade percentiles `p50`/`p95` para latencia total y `ProcessInput→salida`. Los MP4 inspeccionados contienen `avcC` Main Profile (L4.2 1080p60 / L3.1 720p30), `stss` exacto en GOP de 2 s y **carecen de caja `colr`/`ctts`** (aptos para búfer circular sin recodificación en Fase 03).
 6. Pausa y cierre detienen WGC y esperan drenaje, finalización y verificación en proceso hijo. Ante un error DXGI recuperable se mantiene la estrategia de hasta 3 reinicios con recursos y segmento nuevos.
 
+### Diagnósticos largos · revisión de a530556
+
+- Duración por segmento de 1 a 3600 s. El hilo MF anuncia que está listo después de preparar las primeras superficies NV12. Los límites son cuatro leases en tránsito, seis mensajes compartidos entre imágenes, evento y fin, 32 entradas MFT pendientes y una muestra comprimida previa para calcular duración. Las colas no dependen de la duración.
+- El hilo MF publica contadores mediante `try_lock` y WGC los incluye en su instantánea. La consola informa por segundo en WGC y cada cinco segundos durante la generación sintética. Las medias y máximos son acumulados. Los percentiles usan dos histogramas fijos de 10 001 contadores u32 (paso de 0,1 ms, último intervalo ≥1000 ms).
+- MP4 y referencias de presentación se escriben en disco. Un `BufWriter` de 8192 bytes guarda un i64 por PTS en `clips/*.partial.pts.tmp`. Tras `Finalize`, el padre vacía el búfer, rebobina, comprueba los bytes y pasa el archivo como stdin del hijo. Windows lo elimina al cerrar el último handle. La verificación consume una referencia por muestra DXGI y comprueba fin exacto en ambos flujos. No se conserva el vídeo completo ni una tabla de tiempos en memoria de Rust. El índice interno del contenedor y las asignaciones de MF o del controlador quedan fuera de ese límite.
+- Salida por tiempo, Esc, X o bandeja en captura interactiva. La publicación espera drenaje, verificación y renombrado. Una pausa divide el diagnóstico en segmentos y restablece el reloj. El cierre puede tardar mientras se decodifica el archivo.
+
 Ver [[09 Decisiones/ADR-004 Encoder H264]]. La aplicación no solicita `Map` ni copias de píxeles a CPU. Quedan fuera de esta afirmación las operaciones internas de Windows y del driver.
 
 ## Pipeline previsto después del diagnóstico

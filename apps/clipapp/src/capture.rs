@@ -58,6 +58,7 @@ const HEALTH_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Stats {
+    pub encoder: Option<crate::encoder::Progress>,
     pub size: SizeInt32,
     pub tex_size: SizeInt32,
     pub frames: u64,
@@ -452,6 +453,10 @@ fn run_session(
         while !state.stopping() {
             if let Some(pipe) = encoder.as_mut() {
                 pipe.check().map_err(|e| check_device_reason(&native, e))?;
+                if let Some(progress) = pipe.snapshot() {
+                    stats.encoder = Some(progress);
+                    state.publish(*stats);
+                }
             }
             match rx.recv_timeout(HEALTH_POLL) {
                 Ok(()) => (),

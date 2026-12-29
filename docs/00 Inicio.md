@@ -26,4 +26,4 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-Auditar [[10 Fases/Fase 02 - Codificacion]] y repetir las mediciones de [[06 Benchmarks]] con GPU libre y con un juego controlado.
+Aplicar el protocolo de 30 min y comparar FPS del juego según [[10 Fases/Fase 02 - Codificacion]]. Registrar resultados en [[06 Benchmarks]].

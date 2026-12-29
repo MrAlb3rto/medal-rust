@@ -4,7 +4,15 @@ Actualizado: 29/12/2026
 
 **Fase activa** · [[10 Fases/Fase 02 - Codificacion]] (auditada y optimizada por Antigravity sobre `fabe3877fba74d67e68c465f1643a35a0e8fab12`). Sin fase 03, sin audio, sin búfer circular ni UI definitiva.
 
-## Situación al cierre
+## Sesión 7 · Codex · main · 29/12/2026
+
+Base limpia `a530556`. Script GPU corregido y validado 5/5 en PowerShell 7 y una vez más en 5.1. `--encode-pick` admite 1–3600 s. Tiempo y latencias con RAM acotada en Rust. Ver [[06 Benchmarks]] para diferencias por carga.
+
+- [x] Alberto confirma PCIe 3.0 ×16, Spotify correcto, 30 s de juego visualmente correctos y 420/420 a 1080p60 y 210/210 a 720p30, sin descartes ni errores PTS.
+- [x] API de GitHub verificada para `MrAlb3rto/medal-rust`, privado, permiso de escritura, `main` en `a530556` antes del hito.
+- [x] Calidad de la revisión, 21/21 tests, fmt, check, Clippy estricto y release de 617 472 bytes.
+
+## Evidencia previa de Antigravity en a530556
 
 - [x] [[10 Fases/Fase 01 - Captura]] aceptada funcionalmente por Alberto (log parcial `soak-30min.log` de 390,72 s).
 - [x] Cuello de botella `60 → 23,4 FPS` **demostrado con evidencia**: `CopySubresourceRegion` tarda `0,029 ms` y `VideoProcessorBlt` `0,007 ms` en GPU; con `PreConvNV12`, NVENC sostiene **`60,2 FPS` (`p50 = 1,38 ms`)** con `RustClient.exe` al `99 %` GPU y PCIe Gen 3 ×1. La caída provenía de la espera serializada (~`31–41 ms`) en la cola 3D de WDDM tras `RustClient.exe` (más `serein.exe` en Video Encode), **no** de NVENC, Media Foundation ni PCIe.
@@ -16,9 +24,8 @@ Actualizado: 29/12/2026
 ## Pendiente antes de cerrar Fase 02 / iniciar Fase 03
 
 - [ ] Comparativa con un videojuego real (sin ClipApp, solo WGC y WGC + H.264: FPS medios y 1 % lows) y prueba de estabilidad de codificación ≥30 min.
-- [ ] Repetir benchmark de `1080p60` sin procesos externos saturando la GPU (`RustClient.exe`/`serein.exe`) para confirmar `60 FPS` sostenidos en el nuevo pipeline directo.
 - [ ] Inspección visual de fidelidad de color en reproductor independiente y valorar añadir metadatos `colr` (`nclx` BT.709) en MP4.
-- [ ] Verificar el enlace PCIe observado en Gen 3 ×1 (hardware/ranura) sin modificar ajustes desde la app, y confirmar privacidad del remoto `origin` (`https://github.com/MrAlb3rto/medal-rust.git`) antes de hacer `git push` (`gh` CLI no disponible).
+- [ ] Contrastar la lectura NVIDIA-SMI Gen 3 ×1 bajo carga con el ×16 confirmado por el usuario, sin atribuir las pérdidas a PCIe.
 
 ## Coordinación
-Alberto, Codex y Antigravity · rama `main`. Commit base `fabe387`. Sin edición paralela. **No avanzar a Fase 03** hasta completar la comparativa de juego/30 min y autorización explícita de Alberto.
+Alberto, Codex y Antigravity · rama `main`. Commit base `a530556`. Sin edición paralela. **No avanzar a Fase 03** hasta completar la comparativa de juego/30 min y autorización explícita de Alberto.

@@ -138,6 +138,47 @@ En desarrollo se observaron 211/420 y 120,541 ms de latencia media con cola FIFO
 - **Nota de latencia:** con `QUEUE_DEPTH = 4` y GPU saturada por debajo de 60 FPS reales, la cola absorbe hasta 4 frames (`~120–149 ms` e2e en `60 FPS`). Evaluar `QUEUE_DEPTH = 2–3` o política de descarte adaptativo en Fase 03/10 según se priorice throughput frente a latencia de codificación.
 - **Nota de pruebas pendientes:** `1080p60` con GPU despejada, juego real (sin/con captura/con encoder y 1 % lows), estabilidad de codificación ≥30 min y verificación visual de color en reproductor independiente siguen pendientes.
 
+## Corrección de diagnósticos · Codex sobre a530556 · 29/12/2026
+
+### Evidencia manual comunicada por Alberto
+
+Alberto confirma que la RTX 3060 funciona en PCIe 3.0 ×16. Informa de una grabación externa correcta de Spotify y de 30 s de videojuego real visualmente correctos. Son observaciones del usuario. No se midieron aquí FPS del juego, 1 % lows, consumo de GPU simultáneo ni fidelidad de color.
+
+| Prueba sintética | Salida / entrada | CPU | RAM privada | Latencia media comunicada | Descartes | Errores PTS |
+|---|---:|---:|---:|---:|---:|---:|
+| 1080p60 | 420/420 | 0,50 % | 116,02 MiB | 3,244 ms | 0 | 0 |
+| 720p30 | 210/210 | 0,07 % | 96,64 MiB | 1,781 ms | 0 | 0 |
+
+### Reproducción del acceso denegado
+
+Con `$PWD` y `[Environment]::CurrentDirectory` en la raíz, el comando directo y el script original en PS 7 y 5.1 funcionaron. Dejando `$PWD` en el proyecto y heredando `C:\Program Files` como directorio del proceso, el script original falló tras SPS/PPS, HRESULT 0x80004005, error 5 y salida 1. Se reprodujo sin elevación. Control con el nuevo diagnóstico, sin PDH ni redirecciones adicionales, `Crear directorio de clips 'C:\Program Files\clips'`, 0x80070005. La misma consola lanzó correctamente el ejecutable directo. La operación fallida era `std::fs::create_dir_all` antes de abrir cualquier archivo del segmento. La ruta protegida es la de la reproducción controlada, no se conoce la ruta original de la consola del usuario.
+
+### Cinco ejecuciones consecutivas corregidas
+
+`.\scripts\measure-gpu.ps1 -Preset 1080p60` en PowerShell 7.7.0 con directorio .NET protegido. 15 Mbps objetivo, GOP 2 s, tiempo real 7 s. 5/5 con salida 0, MP4 decodificado completamente, error PTS 0 y cinco muestras PDH válidas de cada contador por PID. Los 420 frames de entrada de cada pasada se reparten entre salida y cola. Sin descartes de cadencia ni de obsoletos.
+
+| PID | Salida | Cola | FPS MP4 | CPU | Privada MiB | Latencia media entrada → salida ms |
+|---|---:|---:|---:|---:|---:|---:|
+| 25800 | 177 | 243 | 25,286 | 0,13 % | 116,75 | 188,950 |
+| 18592 | 176 | 244 | 25,143 | 0,09 % | 118,45 | 191,977 |
+| 18132 | 201 | 219 | 28,714 | 0,20 % | 117,65 | 160,257 |
+| 5548 | 184 | 236 | 26,348 | 0,30 % | 116,41 | 179,286 |
+| 2956 | 175 | 245 | 25,120 | 0,26 % | 115,57 | 190,857 |
+
+- 25 lecturas por contador. Video Encode 2,8757–4,2624 % (media 3,1484 %), 3D 0,1445–0,2113 % (media 0,1589 %), dedicada 43,82 MiB y compartida 11,69–11,72 MiB. Una sexta pasada en Windows PowerShell 5.1 también terminó correctamente, PID 3652, 190/420 y error PTS 0.
+- `nvidia-smi` antes y después del lote de cinco, GPU global 99 % y 97 %, encoder global 20 % en ambas, enlace actual Gen 3 ×1 en ambas. Difiere del ×16 comunicado por Alberto. Son lecturas en momentos distintos, sin atribuirles causalidad ni cambiar configuración. Tampoco se verificó la carga global durante cada frame.
+- El comando directo en la comprobación de permisos generó 194/420 con error PTS cero. Los descartes también aparecen fuera del script. Se valida el funcionamiento de la medición, queda pendiente el rendimiento sostenido en juego.
+
+### Comprobación de memoria y verificador
+
+- Desarrollo, `--encode-test 1080p60 15 2 150` y `target/phase2-150s.log`. 9000 entradas, 4045 salidas, 4955 descartes de cola, 150,0000 s, 26,967 FPS, error PTS 0. 75 claves, latencia media total 173,565 ms y MFT 36,777 ms. MP4 de 18 983 175 bytes. No se cargó íntegro en un vector. El temporal de PTS ocupa 32 360 bytes para esos frames y se eliminó al cerrar.
+- Generación y encoder, 30 muestras. Privada 117,73 MiB a 5 s, 119,45 a 30 s, 119,82 a 60 s, 120,02 a 120 s y 120,03 al finalizar. Rango de 60 s a fin 119,79–120,03 MiB. Handles 590–597. CPU acumulada final 0,12 %, WS 71,76 MiB. Hijo verificador 182,77 MiB privados a 5,394 y 5,720 s, 608 handles. No se midió el máximo combinado de ambos procesos.
+- Los histogramas ocupan 80 008 bytes de contadores en total. Prueba automatizada de 216 000 PTS (3600 s a 60 FPS) en 1 728 000 bytes **en disco**, escritura y lectura secuenciales y eliminación comprobadas. Es una prueba de metadatos. La estabilidad de 30 o 60 minutos de vídeo y el comportamiento del índice interno de MF con MP4 grandes quedan por medir.
+
+### Cierre anticipado con captura real de ventana de prueba
+
+`--encode-window 720p30 5 2 3600`, release final. `WM_CLOSE` enviado a los 75 s al HWND de diagnóstico comprobado por PID, misma salida que X. Fuente sintética WGC 626×353, 1942 entradas, 180 descartes de cadencia, 0 de cola y 0 obsoletos. Sin resets, errores de formato, retrocesos ni descartes WGC. Se drenó y verificó `clips/diagnostic-720p30-1798551217191866100.mp4`, salida 0. 1762 fotogramas decodificados, 74,4373 s, 23,671 FPS, 37 claves, desviación máxima PTS de 0,0332 ms. Latencia total media 21,662 ms, MFT 20,182 ms. RAM privada a 9,95 / 29,96 / 59,96 / 75 s, 93,35 / 93,46 / 93,60 / 93,68 MiB. CPU acumulada final 0,22 %, WS 76,70 MiB, 640 handles. Verificador independiente 140,11 MiB privados a 1,697 s. Registro local `target/phase2-stop.log`. No hubo interacción con aplicaciones personales.
+
 ## Objetivos para pruebas posteriores
 
 Los objetivos son provisionalmente <3% CPU y <3% pérdida de FPS durante captura hardware, y memoria de proceso <150 MiB en preset 1080p60/30 s; no son resultados ni promesas. La memoria depende directamente del bitrate y la duración.

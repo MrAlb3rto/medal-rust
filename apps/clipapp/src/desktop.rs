@@ -189,7 +189,7 @@ impl Drop for Window {
 }
 
 impl Window {
-    pub fn owner() -> Result<Self> {
+    pub fn owner(recording: bool) -> Result<Self> {
         // SAFETY: class name is static, system cursor/brush are shared, callback
         // has Win32 ABI. Child is owned and destroyed by the top-level window.
         unsafe {
@@ -221,9 +221,15 @@ impl Window {
             CreateWindowExW(
                 Default::default(),
                 w!("STATIC"),
-                w!(
-                    "Espacio: pausa / reanuda     Esc: salir\nMétricas en consola. No se guarda vídeo."
-                ),
+                if recording {
+                    w!(
+                        "MP4 local sin audio. Espacio para pausar o reanudar.\nEsc o X para finalizar y guardar. Espera la verificación en consola."
+                    )
+                } else {
+                    w!(
+                        "Espacio: pausa / reanuda     Esc: salir\nMétricas en consola. No se guarda vídeo."
+                    )
+                },
                 WS_CHILD | WS_VISIBLE,
                 16,
                 16,
