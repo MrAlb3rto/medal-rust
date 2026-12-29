@@ -1,0 +1,242 @@
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+compile_error!("ClipApp requires Windows 11 x64/MSVC.");
+
+mod capture;
+mod desktop;
+mod metrics;
+
+use capture::Capture;
+use desktop::{Event, Tray, Window};
+use metrics::Report;
+use std::time::Instant;
+use windows::{
+    Graphics::Capture::GraphicsCaptureSession,
+    System::Profile::AnalyticsInfo,
+    Win32::{
+        Foundation::E_FAIL,
+        System::{
+            SystemInformation::IMAGE_FILE_MACHINE_AMD64,
+            Threading::{GetCurrentProcess, IsWow64Process2},
+            WinRT::{RO_INIT_SINGLETHREADED, RO_INIT_TYPE, RoInitialize, RoUninitialize},
+        },
+    },
+    core::{Error, Result},
+};
+
+struct Apartment(std::marker::PhantomData<*mut ()>);
+impl Apartment {
+    fn new(kind: RO_INIT_TYPE) -> Result<Self> {
+        // SAFETY: initialize once per participating thread before using WinRT.
+        unsafe { RoInitialize(kind)? };
+        Ok(Self(std::marker::PhantomData))
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: non-Send guard balances successful initialization on this thread.
+        unsafe { RoUninitialize() };
+    }
+}
+
+fn fail(message: &str) -> Error {
+    Error::new(E_FAIL, message)
+}
+
+fn platform() -> Result<()> {
+    let version = AnalyticsInfo::VersionInfo()?
+        .DeviceFamilyVersion()?
+        .to_string_lossy()
+        .parse::<u64>()
+        .map_err(|_| fail("Versión de Windows desconocida"))?;
+    let build = (version >> 16) & 0xffff;
+    let mut process = Default::default();
+    let mut native = Default::default();
+    // SAFETY: current process pseudo-handle and two distinct output slots.
+    unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, Some(&mut native))? };
+    if version >> 48 != 10 || build < 22000 || native != IMAGE_FILE_MACHINE_AMD64 {
+        return Err(fail("Se requiere Windows 11 x64"));
+    }
+    if !GraphicsCaptureSession::IsSupported()? {
+        return Err(fail("WGC no disponible"));
+    }
+    println!("Windows build {build} · x64 · WGC disponible");
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let test = match args.as_slice() {
+        [] => {
+            help();
+            return Ok(());
+        }
+        [arg] if arg == "--help" || arg == "-h" => {
+            help();
+            return Ok(());
+        }
+        [arg] if arg == "--pick" => false,
+        [arg] if arg == "--self-test" => true,
+        _ => {
+            help();
+            return Err(fail("Argumentos no válidos"));
+        }
+    };
+    let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
+    platform()?;
+    diagnose(test)
+}
+
+fn help() {
+    println!(
+        "{} · Diagnóstico WGC/D3D11\n  --pick       Elegir ventana o monitor y capturar hasta salir\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. Esc o clic derecho para salir.\nSin audio, escritura de imágenes ni vídeo.",
+        clip_core::APP_NAME
+    );
+}
+
+struct Probe {
+    window: Option<Window>,
+    start: Instant,
+    odd: bool,
+    resized: bool,
+    resumed: bool,
+}
+
+impl Probe {
+    fn animate(&mut self) -> Result<()> {
+        if let Some(window) = &self.window {
+            self.odd = !self.odd;
+            window.animate(self.odd)?;
+        }
+        Ok(())
+    }
+
+    // Request the same pause/resume path as the interactive controls.
+    fn should_toggle(&mut self, snapshot: Option<capture::Stats>) -> Result<bool> {
+        let seconds = self.start.elapsed().as_secs();
+        if seconds >= 16 {
+            return Err(fail("Timeout esperando frames, resize, reinicio o Closed"));
+        }
+        let Some(window) = &self.window else {
+            return Ok(false);
+        };
+        let Some(stats) = snapshot else {
+            self.resumed = true;
+            return Ok(true);
+        };
+        if stats.regressions > 0 {
+            return Err(fail("Timestamp regresivo"));
+        }
+        if stats.frames_at_size < 2 || stats.latency_samples == 0 {
+            return Ok(false);
+        }
+        if self.resumed {
+            if seconds >= 8 {
+                drop(self.window.take());
+            }
+        } else if !self.resized && seconds >= 2 {
+            window.resize()?;
+            self.resized = true;
+        } else if self.resized && seconds >= 4 && stats.resizes > 0 {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+fn diagnose(test: bool) -> Result<()> {
+    let owner = Window::owner()?;
+    let (mut probe, item) = if test {
+        let (window, item) = owner.test_source()?;
+        (
+            Some(Probe {
+                window: Some(window),
+                start: Instant::now(),
+                odd: false,
+                resized: false,
+                resumed: false,
+            }),
+            item,
+        )
+    } else {
+        let Some(item) = owner.pick()? else {
+            println!("Selección cancelada. Sin captura.");
+            return Ok(());
+        };
+        (None, item)
+    };
+    let source = capture::Source::new(item)?;
+    let mut tray = Tray::new(&owner)?;
+    let mut report = Report::begin()?;
+    let mut active = Some(Capture::start(&source)?);
+    loop {
+        let event = desktop::next(&owner)?;
+        if source.closed() || active.as_ref().is_some_and(Capture::finished) {
+            if let Some(engine) = active.take() {
+                let stats = engine.stop()?;
+                println!(
+                    "Fin de sesión · {} frames · {} descartes",
+                    stats.frames, stats.discarded
+                );
+                if test && stats.regressions > 0 {
+                    return Err(fail("Timestamp regresivo"));
+                }
+            }
+            if !source.closed() {
+                return Err(fail("Captura detenida inesperadamente"));
+            }
+            println!("Fuente cerrada.");
+            if let Some(probe) = probe {
+                if probe.window.is_some() {
+                    return Err(fail("Cierre prematuro de fuente"));
+                }
+                println!("PASS: texturas, timestamps, resize, pausa, reinicio y Closed.");
+            }
+            return Ok(());
+        }
+        match event {
+            Event::Exit => {
+                if let Some(engine) = active {
+                    report.print(engine.stop()?)?;
+                }
+                if test {
+                    return Err(fail("Autoprueba interrumpida"));
+                }
+                return Ok(());
+            }
+            Event::Animate => {
+                if let Some(probe) = &mut probe {
+                    probe.animate()?;
+                }
+                continue;
+            }
+            Event::Tick => {
+                let stats = active.as_ref().map(Capture::stats);
+                if let Some(stats) = stats {
+                    report.print(stats)?;
+                }
+                let Some(probe) = &mut probe else {
+                    continue;
+                };
+                if !probe.should_toggle(stats)? {
+                    continue;
+                }
+            }
+            Event::Toggle if !test => (),
+            _ => continue,
+        }
+
+        if let Some(engine) = active.take() {
+            let stats = engine.stop()?;
+            if !test {
+                report.print(stats)?;
+            }
+            tray.status(true)?;
+            println!("Pausa. Sesión liberada.");
+        } else {
+            tray.status(false)?;
+            report = Report::begin()?;
+            active = Some(Capture::start(&source)?);
+            println!("Nueva sesión.");
+        }
+    }
+}

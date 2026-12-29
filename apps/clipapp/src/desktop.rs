@@ -1,0 +1,291 @@
+//! Temporary diagnostic controls. No capture work occurs on this STA.
+use std::sync::mpsc;
+use windows::{
+    Graphics::Capture::{GraphicsCaptureItem, GraphicsCapturePicker},
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::{COLOR_WINDOW, GetSysColorBrush},
+        System::{
+            LibraryLoader::GetModuleHandleW, WinRT::Graphics::Capture::IGraphicsCaptureItemInterop,
+        },
+        UI::{
+            Shell::{
+                IInitializeWithWindow, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+                NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+            },
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{Error, Interface, PCWSTR, Result, factory, w},
+};
+
+const TRAY: u32 = WM_APP + 1;
+const TICK: usize = 1;
+const ANIMATE: usize = 2;
+
+unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: Win32 supplies these arguments. Keep the owner alive until the
+    // main loop has stopped the capture and removed the tray icon.
+    unsafe {
+        if msg == WM_CLOSE {
+            PostQuitMessage(0);
+            LRESULT(0)
+        } else {
+            DefWindowProcW(hwnd, msg, w, l)
+        }
+    }
+}
+
+pub enum Event {
+    Tick,
+    Animate,
+    Toggle,
+    Exit,
+    Other,
+}
+
+pub fn next(owner: &Window) -> Result<Event> {
+    let mut msg = MSG::default();
+    // SAFETY: dispatch only messages obtained for this thread from GetMessageW.
+    unsafe {
+        match GetMessageW(&mut msg, None, 0, 0).0 {
+            -1 => return Err(Error::from_thread()),
+            0 => return Ok(Event::Exit),
+            _ => (),
+        }
+        if msg.hwnd == owner.0 {
+            match (msg.message, msg.wParam.0, msg.lParam.0 as u32) {
+                (WM_TIMER, TICK, _) => return Ok(Event::Tick),
+                (WM_TIMER, ANIMATE, _) => return Ok(Event::Animate),
+                (WM_KEYDOWN, 0x20, flags) if flags & (1 << 30) == 0 => return Ok(Event::Toggle),
+                (TRAY, _, WM_LBUTTONUP) => return Ok(Event::Toggle),
+                (WM_KEYDOWN, 0x1b, _) | (TRAY, _, WM_RBUTTONUP) => return Ok(Event::Exit),
+                _ => (),
+            }
+        }
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    Ok(Event::Other)
+}
+
+pub struct Window(HWND);
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: only created and dropped on the owner thread. A test source
+        // may have been closed manually via its own system menu.
+        unsafe {
+            if IsWindow(Some(self.0)).as_bool()
+                && let Err(e) = DestroyWindow(self.0)
+            {
+                eprintln!("DestroyWindow: {e}");
+            }
+        }
+    }
+}
+
+impl Window {
+    pub fn owner() -> Result<Self> {
+        // SAFETY: class name is static, system cursor/brush are shared, callback
+        // has Win32 ABI. Child is owned and destroyed by the top-level window.
+        unsafe {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                lpszClassName: w!("ClipAppDiagnostic"),
+                hInstance: GetModuleHandleW(None)?.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return Err(Error::from_thread());
+            }
+            let owner = Self(CreateWindowExW(
+                Default::default(),
+                class.lpszClassName,
+                w!("ClipApp · Diagnóstico WGC"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                480,
+                150,
+                None,
+                None,
+                Some(class.hInstance),
+                None,
+            )?);
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!(
+                    "Espacio: pausa / reanuda     Esc: salir\nMétricas en consola. No se guarda vídeo."
+                ),
+                WS_CHILD | WS_VISIBLE,
+                16,
+                16,
+                420,
+                58,
+                Some(owner.0),
+                None,
+                None,
+                None,
+            )?;
+            owner.timer(TICK, 1000)?;
+            Ok(owner)
+        }
+    }
+
+    fn timer(&self, id: usize, ms: u32) -> Result<()> {
+        // SAFETY: timer is tied to this window and posts WM_TIMER, no callback.
+        if unsafe { SetTimer(Some(self.0), id, ms, None) } == 0 {
+            Err(Error::new(E_FAIL, "SetTimer falló"))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn pick(&self) -> Result<Option<GraphicsCaptureItem>> {
+        let picker = GraphicsCapturePicker::new()?;
+        let init: IInitializeWithWindow = picker.cast()?;
+        // SAFETY: picker owner is a live top-level HWND on this STA.
+        unsafe { init.Initialize(self.0)? };
+        let request = picker.PickSingleItemAsync()?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        request.when(move |result| {
+            let _ = tx.try_send(result);
+        })?;
+        loop {
+            match rx.try_recv() {
+                Ok(Ok(item)) => return Ok(Some(item)),
+                Ok(Err(e)) if e.code() == S_OK || e.code() == HRESULT_FROM_WIN32_CANCELLED => {
+                    return Ok(None);
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(Error::new(E_FAIL, "Selector desconectado"));
+                }
+                Err(mpsc::TryRecvError::Empty) => (),
+            }
+            // Pump the STA while the modal system picker is open. The owner's
+            // one-second timer also wakes us after completion on another thread.
+            if matches!(next(self)?, Event::Exit) {
+                request.Cancel()?;
+                return Ok(None);
+            }
+        }
+    }
+
+    pub fn test_source(&self) -> Result<(Self, GraphicsCaptureItem)> {
+        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        // SAFETY: this branch only uses the HWND just created here, never a
+        // handle supplied by the caller or selected from another process.
+        unsafe {
+            let window = Self(CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("ClipApp · Fuente sintética A"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                80,
+                80,
+                640,
+                360,
+                None,
+                None,
+                None,
+                None,
+            )?);
+            let item = interop.CreateForWindow(window.0)?;
+            self.timer(ANIMATE, 33)?;
+            Ok((window, item))
+        }
+    }
+
+    pub fn animate(&self, odd: bool) -> Result<()> {
+        let label = if odd {
+            w!("ClipApp · Fuente sintética A")
+        } else {
+            w!("ClipApp · Fuente sintética B")
+        };
+        // SAFETY: static, NUL-terminated text for the owned test window.
+        unsafe { SetWindowTextW(self.0, label) }
+    }
+
+    pub fn resize(&self) -> Result<()> {
+        // SAFETY: owned test window, preserve position and stacking order.
+        unsafe {
+            SetWindowPos(
+                self.0,
+                None,
+                0,
+                0,
+                800,
+                450,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+    }
+}
+
+const HRESULT_FROM_WIN32_CANCELLED: windows::core::HRESULT =
+    windows::core::HRESULT::from_components(1, 7, ERROR_CANCELLED.0);
+
+pub struct Tray(NOTIFYICONDATAW);
+
+impl Tray {
+    pub fn new(owner: &Window) -> Result<Self> {
+        let mut tray = Self(NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: owner.0,
+            uID: 1,
+            uCallbackMessage: TRAY,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            ..Default::default()
+        });
+        tray.update(false, true)?;
+        Ok(tray)
+    }
+
+    pub fn status(&mut self, paused: bool) -> Result<()> {
+        self.update(paused, false)
+    }
+
+    fn update(&mut self, paused: bool, initial: bool) -> Result<()> {
+        let (title, tip, icon): (PCWSTR, _, _) = if paused {
+            (
+                w!("ClipApp · Pausada"),
+                "ClipApp · Pausada · Clic para reanudar · Derecho para salir",
+                IDI_WARNING,
+            )
+        } else {
+            (
+                w!("ClipApp · Captura activa"),
+                "ClipApp · Captura activa · Clic para pausar · Derecho para salir",
+                IDI_APPLICATION,
+            )
+        };
+        self.0.szTip.fill(0);
+        for (slot, unit) in self.0.szTip.iter_mut().zip(tip.encode_utf16()) {
+            *slot = unit;
+        }
+        // SAFETY: shared system icon, initialized structure and live owner HWND.
+        unsafe {
+            SetWindowTextW(self.0.hWnd, title)?;
+            self.0.hIcon = LoadIconW(None, icon)?;
+            let op = if initial { NIM_ADD } else { NIM_MODIFY };
+            if !Shell_NotifyIconW(op, &self.0).as_bool() {
+                return Err(Error::new(E_FAIL, "Bandeja de Windows no disponible"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        // SAFETY: delete only our own (HWND, uID) notification icon.
+        if !unsafe { Shell_NotifyIconW(NIM_DELETE, &self.0) }.as_bool() {
+            eprintln!("No se pudo retirar el icono de bandeja");
+        }
+    }
+}

@@ -1,0 +1,24 @@
+# Roadmap
+
+| Fase | Entrega | Criterio de aceptación | Estado |
+|---|---|---|---|
+| 00 | Entorno + vault + Git | build/fmt/test/clippy, arranque y repo privado sincronizado | Local verificado, sincronización privada pendiente |
+| 01 | Captura WGC/D3D11 | Seleccionar ventana/monitor, recibir frames/timestamps, cerrar, redimensionar y recuperar sin fugas | Prototipo probado con ventana propia, pendientes selector, juego y estabilidad |
+| 02 | Encoder H.264 hardware | Detectar y probar MFT hardware; generar stream válido; fallback explícito | Pendiente |
+| 03 | Replay buffer y MP4 | Guardar 15/30/60 s o duración personalizada con memoria acotada; exportar sin recodificar vídeo | Pendiente |
+| 04 | Atajo global | Capturar al pulsar hotkey configurable; no duplicar por mantener tecla; respuesta rápida | Pendiente |
+| 05 | Audio | Audio de juego/proceso y micrófono opcional (apagado por defecto); sincronía audio/vídeo comprobada | Pendiente |
+| 06 | Gestión de sesión | Elegir ventana, detección opcional, exigir selección si duda; pausa y recuperación | Pendiente |
+| 07 | Bandeja y configuración | Apariencia original; cerrar/ocultar a bandeja, restaurar, guardar config, salir de verdad | Pendiente |
+| 08 | Confirmación y preview | Aviso no intrusivo + miniatura real + sonido solo tras guardado; error diferenciado | Pendiente |
+| 09 | Biblioteca de clips | Lista local, abrir archivo/carpeta y borrar con confirmación; editor queda opcional | Pendiente |
+| 10 | Rendimiento y compatibilidad | Benchmarks por preset y GPU; prueba larga, memoria estable, fallbacks medidos | Pendiente |
+| 11 | Distribución | Instalador, documentación, licencia y desinstalación limpia | Pendiente |
+
+**Primer MVP técnico:** fase 04 (vídeo + atajo).
+
+**MVP usable:** fases 05–08 (audio, bandeja, UI, notificación).
+
+**Publicación:** solo después de fase 10–11.
+
+Cada fase tendrá un documento propio cuando comience, con tareas, evidencia, pruebas y criterio de cierre. No saltar fases dependientes.
