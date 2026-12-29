@@ -28,7 +28,8 @@ Objetivo: guardar segundos recientes de un videojuego con el mínimo impacto med
 - [[10 Fases/Fase 05 - Audio]]
 - [[10 Fases/Fase 06 - Gestion de Sesion]]
 - [[10 Fases/Fase 07 - Bandeja y Configuracion]]
+- [[10 Fases/Fase 08 - Confirmacion y Preview]]
 - [[11 Plantillas/Plantilla de sesion]]
 
 ## Siguiente acción
-Probar `--ui` y `--tray` (ocultar a bandeja, restaurar, guardar config, abrir carpeta y salir) según [[10 Fases/Fase 07 - Bandeja y Configuracion]].
+Cerrar la instancia actual desde bandeja → **Salir**, compilar `release` y probar aviso + miniatura real + sonido en `--ui` según [[10 Fases/Fase 08 - Confirmacion y Preview]].

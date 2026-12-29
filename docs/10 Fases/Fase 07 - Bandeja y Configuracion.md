@@ -1,6 +1,6 @@
 # Fase 07 — Bandeja y configuración
 
-29/12/2026 · Implementación y verificación automática/CLI/runtime completadas (`41/41` tests, `--config-test`, `--ui` abierto/oculto a bandeja con **2,95 MiB** privados y `0,000 s` de CPU adicional). **Pendiente prueba interactiva visual de Alberto (menú contextual, tema claro/oscuro, cambio de atajo, guardar config y salir de verdad).**
+29/12/2026 · Implementación, verificación automática/CLI/runtime y **prueba visual confirmada por Alberto** (reportó que faltaban sonido y aviso visual, implementados a continuación en [[10 Fases/Fase 08 - Confirmacion y Preview]]).
 
 ## Diseño elegido (ADR-003)
 
@@ -55,5 +55,5 @@ Comprueba:
 
 ## Pendiente antes de cerrar Fase 07
 
-- [ ] Validación visual e interactiva manual por Alberto (`--ui` / `--tray`).
+- [x] Validación visual e interactiva manual por Alberto (`--ui` / `--tray`). (Aprobada; faltaba el aviso y sonido de Fase 08.)
 - [ ] Nombres amigables de dispositivos de audio (pendiente de Fase 05; actualmente se usa el dispositivo predeterminado en la UI).

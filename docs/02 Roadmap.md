@@ -9,8 +9,8 @@
 | 04 | Atajo global | Capturar al pulsar hotkey configurable; no duplicar por mantener tecla; respuesta rápida | Validado en juego real por Alberto (`Ctrl+Alt+F8`). Primer MVP técnico completado |
 | 05 | Audio | Audio de juego/proceso y micrófono opcional (apagado por defecto); sincronía audio/vídeo comprobada | Validado en juego real por Alberto (juego + micrófono). Loopback por proceso pendiente |
 | 06 | Gestión de sesión | Elegir ventana, detección opcional, exigir selección si duda; pausa y recuperación | Validado por Alberto. Recuperación TDR física pendiente |
-| 07 | Bandeja y configuración | Apariencia original; cerrar/ocultar a bandeja, restaurar, guardar config, salir de verdad | Implementado (Win32 nativa claro/oscuro, TOML atómico, `--ui`/`--tray`, `2,95 MiB` oculta). Pendiente prueba visual |
-| 08 | Confirmación y preview | Aviso no intrusivo + miniatura real + sonido solo tras guardado; error diferenciado | Pendiente |
+| 07 | Bandeja y configuración | Apariencia original; cerrar/ocultar a bandeja, restaurar, guardar config, salir de verdad | Validado por Alberto (`--ui` OK; notó ausencia de aviso/sonido de Fase 08) |
+| 08 | Confirmación y preview | Aviso no intrusivo + miniatura real + sonido solo tras guardado; error diferenciado | Implementado y verificado en debug (`--toast-test ok` con `miniatura=true` y `error`). Pendiente recompilar `release` y prueba en juego |
 | 09 | Biblioteca de clips | Lista local, abrir archivo/carpeta y borrar con confirmación; editor queda opcional | Pendiente |
 | 10 | Rendimiento y compatibilidad | Benchmarks por preset y GPU; prueba larga, memoria estable, fallbacks medidos | Pendiente |
 | 11 | Distribución | Instalador, documentación, licencia y desinstalación limpia | Pendiente |

@@ -23,6 +23,7 @@ use windows::{
 const TRAY: u32 = WM_APP + 1;
 const PICK_DONE: u32 = WM_APP + 2;
 pub(crate) const SOURCE_CLOSED_MSG: u32 = WM_APP + 3;
+pub(crate) const EXPORT_DONE_MSG: u32 = WM_APP + 4;
 const TICK: usize = 1;
 const ANIMATE: usize = 2;
 
@@ -90,6 +91,10 @@ impl WakeOwner {
 
     pub fn notify_closed(&self) {
         self.post(SOURCE_CLOSED_MSG);
+    }
+
+    pub fn notify_export_done(&self) {
+        self.post(EXPORT_DONE_MSG);
     }
 
     fn notify_pick_done(&self) {

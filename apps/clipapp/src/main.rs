@@ -8,6 +8,7 @@ mod desktop;
 mod encoder;
 mod metrics;
 mod session;
+mod toast;
 mod ui;
 
 use capture::Capture;
@@ -120,6 +121,20 @@ fn main() -> Result<()> {
     }
     if matches!(args.as_slice(), [arg] if arg == "--config-test") {
         return config::self_test_config();
+    }
+    if let [arg, rest @ ..] = args.as_slice()
+        && arg == "--toast-test"
+    {
+        let error_mode = match rest {
+            [] => false,
+            [m] if m == "success" || m == "ok" => false,
+            [m] if m == "error" || m == "err" => true,
+            _ => return Err(fail("Uso: --toast-test [ok|error]")),
+        };
+        let _apartment = Apartment::new(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED)?;
+        platform()?;
+        let _mf = encoder::Runtime::new()?;
+        return toast::self_test_toast(error_mode);
     }
     if matches!(args.as_slice(), [arg] if arg == "--ui" || arg == "--tray") {
         let start_hidden = args[0] == "--tray";
@@ -307,7 +322,7 @@ fn parse_replay_args(
 
 fn help() {
     println!(
-        "{} · Diagnóstico WGC/D3D11\n  --ui         Abrir ventana de configuración + bandeja (sin captura hasta elegir fuente)\n  --tray       Iniciar oculto en la bandeja del sistema (clic para abrir configuración)\n  --config-test Probar carga por defecto, escritura atómica y recarga de config.toml\n  --pick       Elegir ventana o monitor y capturar hasta salir (opcional: --match <texto>)\n  --windows    Listar ventanas capturables sin iniciar captura\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. N para cambiar fuente (en replay). Esc o clic derecho para salir.\n  --encoders       Enumerar MFT H.264 hardware\n  --audio-devices  Listar dispositivos de audio (salida y micrófono)\n  --audio-test     Prueba A/V sintética 720p30 + AAC 440/554 Hz y verificación de sincronía [1-30 s]\n  --hotkey-test    Probar registro, conflicto y liberación de atajo global [COMBINACION]\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\n  --replay-test    Búfer circular GPU y exportación MP4 sin recodificar [preset] [Mbps] [GOP_s] [clip_s] [run_s]\n  --replay-pick    Captura en RAM (128 MiB). Atajo global (Ctrl+Alt+F8 / --hotkey). Opcionales: --match <texto> --audio --mic\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6 (replay: clip 30 s, --hotkey Ctrl+Alt+F8). Archivos en clips/.",
+        "{} · Diagnóstico WGC/D3D11\n  --ui         Abrir ventana de configuración + bandeja (sin captura hasta elegir fuente)\n  --tray       Iniciar oculto en la bandeja del sistema (clic para abrir configuración)\n  --config-test Probar carga por defecto, escritura atómica y recarga de config.toml\n  --toast-test Probar aviso visual sin foco + miniatura real + sonido [ok|error]\n  --pick       Elegir ventana o monitor y capturar hasta salir (opcional: --match <texto>)\n  --windows    Listar ventanas capturables sin iniciar captura\n  --self-test  Capturar solo una ventana sintética propia\nEspacio o clic en bandeja para pausar/reanudar. N para cambiar fuente (en replay). Esc o clic derecho para salir.\n  --encoders       Enumerar MFT H.264 hardware\n  --audio-devices  Listar dispositivos de audio (salida y micrófono)\n  --audio-test     Prueba A/V sintética 720p30 + AAC 440/554 Hz y verificación de sincronía [1-30 s]\n  --hotkey-test    Probar registro, conflicto y liberación de atajo global [COMBINACION]\n  --encode-test    Patrón GPU en tiempo real a MP4\n  --encode-fixture Patrón GPU sin reloj de pared (mismas opciones)\n  --encode-external Ventana WinForms de prueba en proceso propio\n  --encode-window  Autoprueba WGC o, con opciones, fuente propia temporizada\n  --encode-pick    Seleccionar y guardar un MP4 por sesión. Esc o X finaliza y verifica el segmento\n  --replay-test    Búfer circular GPU y exportación MP4 sin recodificar [preset] [Mbps] [GOP_s] [clip_s] [run_s]\n  --replay-pick    Captura en RAM (128 MiB). Atajo global (Ctrl+Alt+F8 / --hotkey). Opcionales: --match <texto> --audio --mic\nOpciones para --encode-test y --encode-pick: [720p30|720p60|1080p30|1080p60] [Mbps] [GOP_s] [segundos 1-3600]\nValores iniciales: 1080p60 15 2 6 (replay: clip 30 s, --hotkey Ctrl+Alt+F8). Archivos en clips/.",
         clip_core::APP_NAME
     );
 }

@@ -87,9 +87,11 @@ pub fn list() -> Result<()> {
 mod gpu;
 mod mp4;
 mod replay;
+mod thumb;
 mod transform;
 pub(crate) use mp4::check_output;
 pub use replay::{ExportSummary, ReplayExporter, ReplayHandle};
+pub use thumb::{Thumbnail, extract_thumbnail};
 
 use crate::Apartment;
 use std::sync::{Arc, Mutex};

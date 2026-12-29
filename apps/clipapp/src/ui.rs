@@ -4,13 +4,15 @@ use crate::{
     audio::{AudioCapture, AudioHandle, AudioOptions},
     capture::{Capture, Source},
     config,
-    desktop::{GlobalHotkey, SOURCE_CLOSED_MSG, WakeOwner},
+    desktop::{EXPORT_DONE_MSG, GlobalHotkey, SOURCE_CLOSED_MSG, WakeOwner},
     encoder::{self, ReplayExporter, ReplayHandle},
+    toast::{ToastMessage, ToastWindow, play_sound},
 };
 use clip_core::{
     config::{AppConfig, ToastPosition, VideoPreset},
     hotkey::Hotkey,
     session::{SessionEvent, SessionState, TransitionOutcome, transition},
+    toast::{ToastKind, format_clip_meta},
 };
 use std::{
     cell::RefCell,
@@ -102,6 +104,7 @@ enum UiEvent {
     OpenClipsDir,
     TrayMenu,
     SourceClosed,
+    ExportDone,
     StatusTick,
     ExitApp,
 }
@@ -126,7 +129,7 @@ fn push_event(ev: UiEvent) {
     EVENTS.with(|q| q.borrow_mut().push_back(ev));
 }
 
-fn detect_dark_mode() -> bool {
+pub(crate) fn detect_dark_mode() -> bool {
     let mut value: u32 = 1;
     let mut size = size_of::<u32>() as u32;
     // SAFETY: reads standard Windows personalization DWORD; falls back to light mode on error.
@@ -245,6 +248,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             }
             SOURCE_CLOSED_MSG => {
                 push_event(UiEvent::SourceClosed);
+                LRESULT(0)
+            }
+            EXPORT_DONE_MSG => {
+                push_event(UiEvent::ExportDone);
                 LRESULT(0)
             }
             WM_TIMER if w.0 == STATUS_TIMER => {
@@ -1350,6 +1357,7 @@ pub fn run(start_hidden: bool) -> Result<()> {
     }
 
     let mut tray = AppTray::new(controls.hwnd)?;
+    let toast = ToastWindow::new(detect_dark_mode())?;
     let (wake, _wake_guard) = {
         let w = WakeOwner::from_hwnd(controls.hwnd);
         (w.clone(), w)
@@ -1363,10 +1371,61 @@ pub fn run(start_hidden: bool) -> Result<()> {
         }
     };
 
-    let exporter = ReplayExporter::start()?;
+    let exporter = ReplayExporter::start_with_wake(Some(wake.clone()))?;
     let mut session_state = SessionState::NoSource;
     let mut live: Option<LiveSession> = None;
     let mut last_save: Option<Instant> = None;
+
+    let handle_exports = |results: Vec<Result<encoder::ExportSummary>>,
+                          cfg: &AppConfig,
+                          controls: &Controls,
+                          toast: &ToastWindow| {
+        for r in results {
+            match r {
+                Ok(s) => {
+                    let meta = format_clip_meta(s.duration_secs, s.bytes, s.audio_packets);
+                    let file_name = s
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| s.path.display().to_string());
+                    controls.feedback(&format!("Clip guardado: {file_name} ({meta})"));
+                    if cfg.sound_enabled {
+                        play_sound(ToastKind::Success);
+                    }
+                    if cfg.toast_enabled {
+                        toast.show(ToastMessage {
+                            kind: ToastKind::Success,
+                            title: "Clip guardado".to_owned(),
+                            subtitle: meta,
+                            detail: file_name,
+                            thumbnail: s.thumbnail,
+                            position: cfg.toast_position,
+                            duration_secs: cfg.toast_seconds,
+                        });
+                    }
+                }
+                Err(e) => {
+                    let err_text = e.to_string();
+                    controls.feedback(&format!("Error al guardar clip: {err_text}"));
+                    if cfg.sound_enabled {
+                        play_sound(ToastKind::Error);
+                    }
+                    if cfg.toast_enabled {
+                        toast.show(ToastMessage {
+                            kind: ToastKind::Error,
+                            title: "Error al guardar clip".to_owned(),
+                            subtitle: err_text,
+                            detail: "No se publicó ningún archivo parcial".to_owned(),
+                            thumbnail: None,
+                            position: cfg.toast_position,
+                            duration_secs: cfg.toast_seconds,
+                        });
+                    }
+                }
+            }
+        }
+    };
 
     update_status_ui(&controls, session_state, &cfg, &mut tray);
     let mut msg = MSG::default();
@@ -1383,15 +1442,7 @@ pub fn run(start_hidden: bool) -> Result<()> {
             DispatchMessageW(&msg);
         }
 
-        for r in exporter.poll_results() {
-            match r {
-                Ok(s) => controls.feedback(&format!(
-                    "Clip guardado ({:.1} s, {} frames, {} pkts audio)",
-                    s.duration_secs, s.frames, s.audio_packets
-                )),
-                Err(e) => controls.feedback(&format!("Error al guardar clip: {e}")),
-            }
-        }
+        handle_exports(exporter.poll_results(), &cfg, &controls, &toast);
 
         while let Some(ev) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
             match ev {
@@ -1504,7 +1555,25 @@ pub fn run(start_hidden: bool) -> Result<()> {
                             let dir = config::resolve_clips_dir(&cfg.clips_dir);
                             match exporter.save_to(snap, audio_snap, cfg.clip_seconds, Some(dir)) {
                                 Ok(()) => controls.feedback("Guardando clip en segundo plano..."),
-                                Err(e) => controls.feedback(&format!("{e}")),
+                                Err(e) => {
+                                    let msg = e.to_string();
+                                    controls.feedback(&msg);
+                                    if cfg.sound_enabled {
+                                        play_sound(ToastKind::Error);
+                                    }
+                                    if cfg.toast_enabled {
+                                        toast.show(ToastMessage {
+                                            kind: ToastKind::Error,
+                                            title: "No se pudo guardar".to_owned(),
+                                            subtitle: msg,
+                                            detail: "Espera a que finalice el clip anterior"
+                                                .to_owned(),
+                                            thumbnail: None,
+                                            position: cfg.toast_position,
+                                            duration_secs: cfg.toast_seconds,
+                                        });
+                                    }
+                                }
                             }
                         }
                         None => controls.feedback("Búfer aún sin keyframe."),
@@ -1558,6 +1627,9 @@ pub fn run(start_hidden: bool) -> Result<()> {
                         controls.feedback(&format!("Config guardada en {}", config_path.display()));
                     }
                     update_status_ui(&controls, session_state, &cfg, &mut tray);
+                }
+                UiEvent::ExportDone => {
+                    handle_exports(exporter.poll_results(), &cfg, &controls, &toast);
                 }
                 UiEvent::SourceClosed => {
                     if let Some(old) = live.take() {

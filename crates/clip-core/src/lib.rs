@@ -5,6 +5,7 @@ pub mod config;
 pub mod hotkey;
 pub mod replay;
 pub mod session;
+pub mod toast;
 
 pub const APP_NAME: &str = "ClipApp";
 pub const DEFAULT_REPLAY_SECONDS: u32 = 30;

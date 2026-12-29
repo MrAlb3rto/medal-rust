@@ -201,5 +201,25 @@
   - Smoke `--ui`: abierta en reposo `PrivateMiB=2,98`, `WorkingSetMiB=19,86`, `Handles=304`, `CPU=0,141 s`; tras `CloseMainWindow()`: `HasExited=false`, `WindowHandle=0`, `PrivateMiB=2,95`, `Handles=304`, `CPU=0,141 s`.
 - Pendiente: prueba visual/interactiva de `--ui` y `--tray` por Alberto antes de pasar a Fase 08.
 
+## 29/12/2026 — Sesión 13 · Antigravity · main · Fase 08 Confirmación y preview
+
+- Alberto probó `--ui` (le gustó) y reportó que faltaban el aviso visual y el sonido al guardar clip (alcance exacto de Fase 08). Base `0a3797d`.
+- Archivos creados/modificados:
+  - `crates/clip-core/src/toast.rs` (nuevo) y `crates/clip-core/src/lib.rs`: `ToastKind`, `WorkArea`, `ToastRect`, `compute_toast_rect()`, `fit_thumbnail()`, `format_clip_meta()` y 4 tests.
+  - `apps/clipapp/src/encoder/thumb.rs` (nuevo), `encoder/mod.rs` y `encoder/replay.rs`: extracción de 1 fotograma real (`144×81` BGRA) tras publicar el MP4 con `MFCreateSourceReaderFromURL`, `ExportSummary.thumbnail` y `ReplayExporter::start_with_wake()`.
+  - `apps/clipapp/src/desktop.rs`: `EXPORT_DONE_MSG` y `WakeOwner::notify_export_done()`.
+  - `apps/clipapp/src/toast.rs` (nuevo): `ToastWindow` (`WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`), esquinas redondeadas DWM, `PlaySoundW` (`SystemAsterisk` / `SystemHand`) y `--toast-test [ok|error]`.
+  - `apps/clipapp/src/ui.rs` y `apps/clipapp/src/main.rs`: respuesta instantánea en `ExportDone`, avisos/sonidos diferenciados para éxito/error y `--toast-test`.
+  - Docs actualizados: `00 Inicio`, `01 Estado`, `02 Roadmap`, `03 Registro`, `Fase 07` y nueva ficha `10 Fases/Fase 08 - Confirmacion y Preview.md`.
+- Cero dependencias externas y cero features nuevas en `Cargo.toml`.
+- Resultados reales:
+  - `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --locked --offline`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`: OK (0 avisos).
+  - `cargo test --workspace --locked --offline`: **46/46 OK** (`25` en `clip-core`, `21` en `clipapp`).
+  - `cargo build --locked --offline` (`debug`): OK (`1 903 104` bytes).
+  - `cargo build --release --locked --offline`: `os error 5` al reemplazar `target\release\clipapp.exe` (abierto por el usuario en PID `13356`; no cerrado).
+  - `.\target\debug\clipapp.exe --toast-test ok`: `EXIT=0`, `miniatura=true`.
+  - `.\target\debug\clipapp.exe --toast-test error`: `EXIT=0`, `miniatura=false`.
+- Pendiente: cerrar PID `13356`, recompilar `release` y validar en partida real.
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

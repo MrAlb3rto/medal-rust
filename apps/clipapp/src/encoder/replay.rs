@@ -316,6 +316,7 @@ pub struct ExportSummary {
     pub bytes: u64,
     pub truncated: bool,
     pub elapsed: Duration,
+    pub thumbnail: Option<super::thumb::Thumbnail>,
 }
 
 enum ExportMsg {
@@ -338,6 +339,11 @@ pub struct ReplayExporter {
 
 impl ReplayExporter {
     pub fn start() -> Result<Self> {
+        Self::start_with_wake(None)
+    }
+
+    /// Starts the async exporter, posting `EXPORT_DONE_MSG` to `wake` the instant each export completes.
+    pub fn start_with_wake(wake: Option<crate::desktop::WakeOwner>) -> Result<Self> {
         let (tx, rx) = mpsc::sync_channel(MAX_PENDING_EXPORTS);
         let (res_tx, results) = mpsc::sync_channel(MAX_PENDING_EXPORTS + 2);
         let worker = thread::Builder::new()
@@ -345,10 +351,16 @@ impl ReplayExporter {
             .spawn(move || {
                 let Ok(_apt) = Apartment::new(RO_INIT_MULTITHREADED) else {
                     let _ = res_tx.try_send(Err(fail("No se pudo inicializar COM en exportador")));
+                    if let Some(w) = &wake {
+                        w.notify_export_done();
+                    }
                     return;
                 };
                 let Ok(_mf) = Runtime::new() else {
                     let _ = res_tx.try_send(Err(fail("No se pudo inicializar MF en exportador")));
+                    if let Some(w) = &wake {
+                        w.notify_export_done();
+                    }
                     return;
                 };
                 while let Ok(msg) = rx.recv() {
@@ -362,6 +374,9 @@ impl ReplayExporter {
                             let outcome =
                                 write_snapshot(snapshot, audio, requested_seconds, output_dir);
                             let _ = res_tx.try_send(outcome);
+                            if let Some(w) = &wake {
+                                w.notify_export_done();
+                            }
                         }
                         ExportMsg::Stop => break,
                     }
@@ -606,6 +621,19 @@ fn write_snapshot(
     std::fs::rename(&partial, &dest)
         .map_err(|e| mp4::file_error("Publicar clip MP4 verificado", &dest, e))?;
 
+    // Extract a real frame thumbnail strictly after final publication.
+    // Failure here never invalidates the already-saved clip.
+    let thumbnail = match super::thumb::extract_thumbnail(&dest) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            eprintln!(
+                "Aviso: no se pudo generar miniatura de '{}': {e}",
+                dest.display()
+            );
+            None
+        }
+    };
+
     Ok(ExportSummary {
         path: dest,
         frames: snapshot.packets.len(),
@@ -614,5 +642,6 @@ fn write_snapshot(
         bytes: total_bytes,
         truncated: snapshot.truncated,
         elapsed: started.elapsed(),
+        thumbnail,
     })
 }
