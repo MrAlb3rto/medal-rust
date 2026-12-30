@@ -2596,6 +2596,31 @@ pub fn run(start_hidden: bool, initial_tab: InitialTab) -> Result<()> {
         }
     };
 
+    if initial_tab == InitialTab::Settings
+        && let Some(primary) = session::list_monitors().into_iter().next()
+    {
+        match session::create_item_for_monitor(primary.id) {
+            Ok(item) => match LiveSession::start(item, wake.clone(), &cfg) {
+                Ok(sess) => {
+                    live = Some(sess);
+                    session_state = SessionState::Active;
+                    set_status_timer(controls.hwnd, true);
+                    controls.feedback(&format!(
+                        "Capturando {} · Atajo '{}' listo",
+                        primary.label, cfg.hotkey
+                    ));
+                }
+                Err(e) => {
+                    session_state = SessionState::Error;
+                    controls.feedback(&format!("No se pudo iniciar {}: {e}", primary.label));
+                }
+            },
+            Err(e) => {
+                controls.feedback(&format!("No se pudo abrir {}: {e}", primary.label));
+            }
+        }
+    }
+
     update_status_ui(&controls, session_state, &cfg, &mut tray);
     let mut msg = MSG::default();
 

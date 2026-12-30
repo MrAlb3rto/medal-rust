@@ -312,5 +312,14 @@
   - `ui.rs`, `dropdown.rs`, `source_picker.rs`, `toast.rs`: tipografía **`Segoe UI Variable Display`** pesos `500/600/700`.
 - Cero dependencias externas y cero features nuevas. `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `release` (`PE_SUBSYSTEM=2`) y ZIP regenerados.
 
+## 30/12/2026 — Sesión 21 · Antigravity · main · Captura sin borde Windows 11 y Pantalla 1 por defecto
+
+- Alberto pidió: (1) quitar el borde rojo/coloreado que aparece al grabar una pantalla y (2) establecer por defecto siempre la **Pantalla 1** para clipear. Base `478ce4c`.
+- Archivos modificados:
+  - `apps/clipapp/Cargo.toml`: añadida feature estándar `Security_Authorization_AppCapabilityAccess` de `windows` (0 dependencias externas nuevas).
+  - `apps/clipapp/src/capture.rs`: `try_disable_capture_border(&session)` solicita `GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)` y llama a `session.SetIsBorderRequired(false)` antes de `StartCapture()` cuando Windows lo permite.
+  - `apps/clipapp/src/ui.rs`: al arrancar en `InitialTab::Settings`, selecciona e inicia automáticamente el monitor principal (`Pantalla 1`) con micrófono apagado por defecto y estado visible.
+- Resultados reales: `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `release` y ZIP regenerados.
+
 ## Formato de nuevos registros
 Fecha · agente · rama · objetivo · archivos modificados · comandos y resultados reales · decisiones · problemas · próximo paso · commit/push verificable.

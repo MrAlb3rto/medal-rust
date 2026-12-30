@@ -2,20 +2,19 @@
 
 Actualizado: 29/12/2026
 
-**Fase activa** · [[10 Fases/Fase 11 - Distribucion]] (**v0.1.0 · Barra superior integrada sin bordes, selector visual con previews en vivo y fuente `Segoe UI Variable Display`**). Logo incrustado en `clipapp.exe`, paleta medianoche/ámbar, toggles pill, sin terminal (`PE_SUBSYSTEM=2`), ventana única (`Ajustes` | `Biblioteca`) y ocultado a bandeja al pulsar **X**.
+**Fase activa** · [[10 Fases/Fase 11 - Distribucion]] (**v0.1.0 · Captura sin borde Windows 11 + Pantalla 1 por defecto**). Barra superior integrada, selector visual con previews en vivo, logo incrustado en `clipapp.exe`, paleta medianoche/ámbar, toggles pill, fuente `Segoe UI Variable Display`, sin terminal (`PE_SUBSYSTEM=2`).
 
-## Sesión 20 · Antigravity · main · 29/12/2026
+## Sesión 21 · Antigravity · main · 30/12/2026
 
-- [x] Alberto pidió: (1) integrar la barra superior con logo, título y botones en una sola pieza, (2) añadir vista previa real bonita de cada ventana/pantalla al elegir fuente y (3) usar una fuente más redondeada y gordita.
-- [x] **Barra integrada sin marco (`apps/clipapp/src/ui.rs`):** `WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU` + `DWMWA_WINDOW_CORNER_PREFERENCE` + `DWMWA_BORDER_COLOR`, controles **`—`** (minimizar) y **`×`** (ocultar a bandeja) integrados en la misma cabecera (`584×588`), y arrastre nativo con `WM_NCHITTEST -> HTCAPTION`.
-- [x] **Selector visual con previews reales (`apps/clipapp/src/source_picker.rs`, `session.rs`):** galería redondeada de 2 columnas (`576×478`, scroll con rueda, borde ámbar en *hover*) con **miniaturas reales `238×122`** capturadas bajo demanda para cada monitor (`StretchBlt` `HALFTONE`) y ventana (`PrintWindow` `PW_RENDERFULLCONTENT` con fallback a pantalla o insignia si está minimizada/protegida), más botón **`Selector clásico de Windows...`**.
-- [x] **Tipografía más redondeada y gordita (`ui.rs`, `dropdown.rs`, `source_picker.rs`, `toast.rs`):** `Segoe UI Variable Display` con pesos **`500 / 600 / 700`**.
-- [x] Cero dependencias externas y cero features nuevas en `Cargo.toml`.
+- [x] Alberto pidió: (1) quitar el borde rojo/coloreado del sistema al capturar una pantalla y (2) iniciar siempre por defecto capturando la **Pantalla 1**.
+- [x] `apps/clipapp/Cargo.toml`: añadida feature estándar `Security_Authorization_AppCapabilityAccess` al mismo crate `windows` (0 dependencias externas nuevas).
+- [x] `apps/clipapp/src/capture.rs`: `try_disable_capture_border(&session)` solicita el permiso oficial `GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)` y, si Windows lo concede, llama a `session.SetIsBorderRequired(false)` antes de `StartCapture()`. Si se deniega, lo registra en stderr y continúa sin eludir protecciones.
+- [x] `apps/clipapp/src/ui.rs`: al arrancar normalmente (`InitialTab::Settings`), selecciona automáticamente la **Pantalla 1 (monitor principal)** vía `session::list_monitors().into_iter().next()` y arranca la captura mostrando estado visible en cabecera y bandeja (micrófono sigue apagado por defecto).
 - [x] `fmt`, `check`, **`51/51` tests**, `clippy -- -D warnings`, `release` y `dist\ClipApp-0.1.0-win11-x64.zip` regenerados (cero avisos).
 
 ## Pendiente antes de publicación pública
 
-- [ ] Cerrar la instancia previa si está abierta, ejecutar `.\scripts\install-local.ps1` y validar visualmente la nueva barra integrada y el selector con previews.
+- [ ] Probar visualmente que el borde de captura desaparece al grabar Pantalla 1 (si no, revisar *Configuración → Privacidad y seguridad → Bordes de captura de pantalla* en Windows 11).
 - [ ] Firma digital Authenticode y validaciones ampliadas de Fase 10 (soak 30 min, FPS A/B/C, AMD/Intel, TDR físico).
 
 ## Coordinación

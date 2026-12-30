@@ -11,6 +11,7 @@ windows = { version = "0.101", default-features = false, features = [
     "Foundation",
     "Graphics_Capture",
     "Graphics_DirectX_Direct3D11",
+    "Security_Authorization_AppCapabilityAccess",
     "System_Profile",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",

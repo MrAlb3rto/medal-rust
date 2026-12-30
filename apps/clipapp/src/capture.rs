@@ -23,11 +23,13 @@ use windows::{
     Foundation::TypedEventHandler,
     Graphics::{
         Capture::{
-            Direct3D11CaptureFrame, Direct3D11CaptureFramePool as Pool, GraphicsCaptureItem,
+            Direct3D11CaptureFrame, Direct3D11CaptureFramePool as Pool, GraphicsCaptureAccess,
+            GraphicsCaptureAccessKind, GraphicsCaptureItem, GraphicsCaptureSession,
         },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
     },
+    Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus,
     Win32::{
         Foundation::{E_FAIL, HMODULE, S_OK},
         Graphics::{
@@ -421,6 +423,25 @@ fn run(
     }
 }
 
+fn try_disable_capture_border(session: &GraphicsCaptureSession) {
+    // Request the official Windows 11 borderless capture capability.
+    // On desktop apps this honors the user's "Screenshot borders" OS privacy setting;
+    // if denied or unsupported, capture continues normally with the OS border.
+    let allowed = GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)
+        .and_then(|op| op.join())
+        .map(|status| status == AppCapabilityAccessStatus::Allowed)
+        .unwrap_or(false);
+    if allowed {
+        if let Err(e) = session.SetIsBorderRequired(false) {
+            eprintln!("WGC SetIsBorderRequired(false): {e}");
+        }
+    } else {
+        eprintln!(
+            "WGC sin permiso para ocultar borde (revisar Privacidad > Bordes de captura en Windows 11)."
+        );
+    }
+}
+
 fn run_session(
     item: &GraphicsCaptureItem,
     state: &Shared,
@@ -441,6 +462,7 @@ fn run_session(
         .transpose()?;
     let pool = Pool::CreateFreeThreaded(&device, FORMAT, BUFFERS, stats.size)?;
     let session = pool.CreateCaptureSession(item)?;
+    try_disable_capture_border(&session);
     stats.recovering = false;
     state.publish(*stats);
     let mut arrived = None;
